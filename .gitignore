@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# tcwsim
+.venv/
+__pycache__/
+*.pyc
+data/
+runs/
+.pytest_cache/
+dump.txt
