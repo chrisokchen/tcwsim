@@ -1,6 +1,8 @@
 """tcwsim command line.
 
     tcwsim convert <src_dir> <out_dir>   # .xls Hands sheets -> PBN / LIN + DDS cross-check
+    tcwsim audit <definition.yaml>       # system health check (needs bbDsl)
+    tcwsim audit <definition.yaml> --show SEED
 """
 
 from __future__ import annotations
@@ -156,10 +158,44 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("convert", help="convert .xls Hands sheets to PBN/LIN")
     p.add_argument("src", type=Path)
     p.add_argument("out", type=Path)
+    p = sub.add_parser("audit", help="system health check of a bbDsl definition")
+    p.add_argument("definition", type=Path)
+    p.add_argument("-n", type=int, default=5000, help="random deals (default 5000)")
+    p.add_argument("--seed", type=int, default=1, help="first seed (default 1)")
+    p.add_argument("--dealer", default="N", choices=list("NESW"))
+    p.add_argument("--gold", type=Path, help="partnership answers to check (gold file)")
+    p.add_argument("--out", type=Path, help="report .md (a .tsv of all overlaps goes beside it)")
+    p.add_argument("--top", type=int, default=25, help="rows per table")
+    p.add_argument("--reviewed", type=Path, help="overlaps already accepted by the partnership")
+    p.add_argument("--show", type=int, metavar="SEED", help="replay one deal call by call")
     args = parser.parse_args(argv)
     if args.cmd == "convert":
         return convert(args.src, args.out)
+    if args.cmd == "audit":
+        return audit(args)
     return 2
+
+
+def audit(args: argparse.Namespace) -> int:
+    from tcwsim.audit import core, gold, report
+
+    if args.show is not None:
+        print(report.show(core.load(args.definition), args.show, args.dealer))
+        return 0
+    t0 = time.time()
+    doc, summary = core.run(args.definition, args.n, args.seed, args.dealer, progress=True)
+    golds = gold.check(doc, args.gold) if args.gold else None
+    text = report.render(summary, doc, golds, args.top, report.load_reviewed(args.reviewed))
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text, encoding="utf-8")
+        args.out.with_suffix(".tsv").write_text(report.pairs_tsv(summary), encoding="utf-8")
+        print(f"報告：{args.out}（{time.time() - t0:.0f} 秒）")
+    else:
+        print(text)
+    head = text.split("## 1.")[0]
+    print(head if args.out else "")
+    return 0
 
 
 if __name__ == "__main__":

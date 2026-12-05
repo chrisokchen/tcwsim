@@ -3,6 +3,10 @@ __pycache__/
 *.py[codz]
 *$py.class
 
+# ccwLog
+ccwLog/
+refs/
+
 # C extensions
 *.so
 
@@ -171,6 +175,7 @@ conda-meta/
 
 # mkdocs/Zensical documentation
 /site
+
 
 # mypy
 .mypy_cache/

@@ -67,6 +67,15 @@ uv run python -m tcwsim.systems.entry_report 20000 defs/REVIEW.md
 uv run tcwsim convert D:/myCode/bridge/mpAll data
 ```
 
+```bash
+# 制度健檢（第二階段）：找 bbDsl 定義檔的缺口、重疊、工作預設與程式做不到的地方
+# 需要 bbDsl：uv pip install --python .venv/Scripts/python.exe -e ../bbDsl（uv sync 之後要重裝）
+.venv/Scripts/python -m tcwsim.cli audit <定義檔.yaml> -n 10000 --out audit.md
+#   --gold <標準答案檔>    搭檔親填的叫序逐叫比對（格式見 tcwsim/audit/gold.py）
+#   --reviewed <已審檔>    搭檔看過、確認順序沒問題的重疊，不再列出
+#   --show <種子>          重演一副，逐叫列出符合的叫品
+```
+
 輸出（`data/`，不進版控）：
 
 - `<賽事>.pbn`：各賽事的牌，附 DDS 結果表（`OptimumResultTable`）

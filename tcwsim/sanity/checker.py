@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from tcwsim.bidding.auction import is_bid, same_side
+from tcwsim.bidding.auction import Contract, is_bid, same_side
 from tcwsim.bidding.engine import State, consistency_violations
 
 GAME_LEVEL = {"C": 5, "D": 5, "H": 4, "S": 4, "N": 3}
@@ -62,9 +62,18 @@ def check(state: State) -> list[Flag]:
         return flags
     partner = "NESW"[("NESW".index(c.declarer) + 2) % 4]
     hcp = state.hand(c.declarer).hcp + state.hand(partner).hcp
-    fit = side_fit(state, c.declarer)
+    return flags + contract_flags(c, hcp, side_fit(state, c.declarer),
+                                  competitive(state, c.declarer))
+
+
+def contract_flags(c: Contract, hcp: int, fit: dict[str, int], contested: bool) -> list[Flag]:
+    """Flags that depend only on the final contract and the declaring side's hands.
+
+    Shared with the system audit (tcwsim.audit), so both use one set of rules.
+    ``hcp`` and ``fit`` (cards per suit S/H/D/C) are the declaring side's combined values.
+    """
+    flags: list[Flag] = []
     best = max(fit.values())
-    contested = competitive(state, c.declarer)
     game = c.level >= GAME_LEVEL[c.strain]
     if not contested and not game and hcp >= 26:
         flags.append(Flag("too_low", f"{hcp} 點停在 {c}"))
