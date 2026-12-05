@@ -12,6 +12,7 @@ dependencies = [
     "endplay>=0.5",
     "numpy>=1.26",
     "pandas>=2.0",
+    "ruamel.yaml>=0.18",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +23,11 @@ tcwsim = "tcwsim.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "private: needs data under the private root (TCWSIM_PRIVATE, default ccwLog/); skipped when absent",
+    "slow: long regression (minutes); run when the related component changes and at release",
+    "needs_bbdsl: needs the bbDsl package",
+]
 
 [tool.ruff]
 line-length = 100

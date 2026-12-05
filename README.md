@@ -2,8 +2,8 @@
 
 以《Good, Better, Best》（Larsson, 2021）的方法評估叫牌制度。第一階段：台中王制對抗 1NT 與書中九種防禦的比較。
 
-開發計畫：`D:\0memo\0notes\Bridge\ccwLog\1129plan-GBBimplement_Opus55.md`
-制度描述：bbDsl（`D:\myCode\bridge\bbDsl`）
+制度描述：bbDsl（另一個專案，需另外安裝，見下方「制度健檢」）。
+開發計畫、研究紀錄、制度定義檔與研究資料放在私有資料夾（預設 `ccwLog/`，可用環境變數 `TCWSIM_PRIVATE` 指定），不進版控。
 
 ## 安裝
 
@@ -45,8 +45,7 @@ uv run python scripts/diagnose.py TCW-A NAT --n 20000
 uv run python scripts/sanity_rates.py 5000
 ```
 
-第一階段報告：`D:\0memo\0notes\Bridge\ccwLog\1129sim-anti1NT_Opus55.md`（2026-11-30 依稽核修正後重跑，見其 §7.6）
-稽核回應：`D:\0memo\0notes\Bridge\ccwLog\1130fix-GBBaudit_replyByOpus55.md`
+第一階段報告與稽核回應在私有資料夾（2026-11-30 依稽核修正後重跑）。
 
 ```bash
 # 大量驗證：合法性、已顯示資訊一致性、迫叫被 P、未完成（強、弱 NT 各 N 副 × 14 方案）
@@ -64,7 +63,7 @@ uv run python -m tcwsim.systems.entry_report 20000 defs/REVIEW.md
 
 ```bash
 # 轉檔：讀 mpAll 的所有 .xls，輸出各賽事 PBN、去重後的總 PBN／LIN 與轉檔紀錄
-uv run tcwsim convert D:/myCode/bridge/mpAll data
+uv run tcwsim convert <放 mpAll .xls 的資料夾> data
 ```
 
 ```bash
@@ -89,6 +88,43 @@ uv run tcwsim convert D:/myCode/bridge/mpAll data
 - 發牌者、身價標記與板號推算：0 項不符
 - Excel 雙明手表有數字的 9,788 格與 DDS：**0 項不符**
 - PBN、LIN 經 endplay 讀回：1,244／1,244 副的牌、發牌者、身價一致
+
+## 研究流程（R1，2026-12-05）
+
+| 模組 | 內容 | 位置 |
+| --- | --- | --- |
+| 計分核心 | 逐身價配對、四身價等權、缺格界限；雙明手缺格不當 0 墩 | `tcwsim/experiment/scoring.py`、`tcwsim/report/records.py` |
+| 統計與判讀 | 每 24 副區間、缺失界限、判讀規則 v1 | `tcwsim/stats/freq_ci.py`、`tcwsim/stats/decide.py` |
+| 設定檔與鎖定 | 實驗設定檔、三段鎖定（登錄／封存）、重現包 | `tcwsim/experiment/spec.py`、`manifest.py` |
+| 局面引擎 | 公開狀態與記憶分開；舊模式（重演）與嚴格模式（不可評分要記原因）；研究掛鉤 | `tcwsim/engine/`、`tcwsim/opponents/after_1M.py` |
+| 機會與牌池 | 1M 機會與分歧計數；逐批可續跑的牌池；雙明手快取 | `tcwsim/deal/predicates.py`、`tcwsim/experiment/freq.py`、`pool.py` |
+| 特約比較 | 基準對候選、可證明才跳過的加速、最小與完整報告、研究用 PBN／LIN | `tcwsim/experiment/run_var.py`、`study.py`、`tcwsim/report/var_report.py`、`tcwsim/io/research.py` |
+| 牌情研究 | 固定起點、候選叫品兩兩比較、研究規則以掛鉤提供 | `tcwsim/experiment/run_sit.py` |
+| 健檢 v1.1 | 前後比較（`audit-diff`）、帶指紋的已審檔、三種比例 | `tcwsim/audit/` |
+
+```bash
+# 由私有產生器產生變體；基準版雜湊必須等於登錄值
+.venv/Scripts/python -m tcwsim.cli variants <產生器資料夾> <輸出資料夾> --base-hash <前 12 碼以上> \
+    --variant wide:TCW_ACCEPT=wide --variant tight:TCW_ACCEPT=tight
+# 兩版健檢比較：消失的問題、新的問題、改變的叫序
+.venv/Scripts/python -m tcwsim.cli audit-diff <舊版.yaml> <新版.yaml> -n 5000 --gold <標準答案> --out diff.md
+# 從設定檔跑一個階段（pilot → main → holdout），結果在 <私有資料夾>/runs/<實驗名>/<階段>/
+.venv/Scripts/python -m tcwsim.cli run-var <設定檔.yaml> --stage pilot
+# 隔離重播：新的空資料夾、只用重現包、重解雙明手，逐桌比對包內結果
+.venv/Scripts/python -m tcwsim.cli replay-pack <結果資料夾>/pack.zip <新資料夾> --stage pilot
+# 逐叫重看一副
+.venv/Scripts/python -m tcwsim.cli show <結果資料夾> <牌號> --cand <候選> --layer contest --style 保守
+# commit 前檢查有沒有私有資料
+.venv/Scripts/python tools/check_private.py
+```
+
+測試分組（`pyproject.toml` 的 markers）：
+
+```bash
+.venv/Scripts/python -m pytest -m "not private and not slow"   # 公開組：只用合成資料
+.venv/Scripts/python -m pytest -m "private and not slow"       # 私有組：需要私有資料夾
+.venv/Scripts/python -m pytest -m "private and slow"           # 舊研究的完整重演（數分鐘到數十分鐘）
+```
 
 ## 資料格式備忘
 

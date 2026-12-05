@@ -235,3 +235,5 @@ data/
 runs/
 .pytest_cache/
 dump.txt
+# 私有測試：含制度規則、邊界牌與預期叫序（過渡做法；之後改為公開骨架加私有案例包）
+tests/private/

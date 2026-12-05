@@ -168,12 +168,102 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--top", type=int, default=25, help="rows per table")
     p.add_argument("--reviewed", type=Path, help="overlaps already accepted by the partnership")
     p.add_argument("--show", type=int, metavar="SEED", help="replay one deal call by call")
+    p = sub.add_parser("audit-diff", help="compare the health check of two definitions")
+    p.add_argument("old", type=Path)
+    p.add_argument("new", type=Path)
+    p.add_argument("-n", type=int, default=5000, help="random deals (default 5000)")
+    p.add_argument("--seed", type=int, default=1, help="first seed (default 1)")
+    p.add_argument("--dealer", default="N", choices=list("NESW"))
+    p.add_argument("--gold", type=Path, help="partnership answers to check on both")
+    p.add_argument("--out", type=Path, help="report .md (printed when omitted)")
+    p.add_argument("--top", type=int, default=30, help="rows per list")
+    p = sub.add_parser("variants", help="build definition variants with a private generator")
+    p.add_argument("src", type=Path, help="generator folder (holds the build script)")
+    p.add_argument("out", type=Path, help="output folder, e.g. ccwLog/runs/<experiment>/defs")
+    p.add_argument("--base-hash", required=True,
+                   help="registered sha256 (12+ hex) of the baseline built with no switches")
+    p.add_argument("--variant", action="append", default=[], metavar="NAME:K=V[,K=V]",
+                   help="one variant, e.g. tight:TCW_ACCEPT=tight (repeatable)")
+    p.add_argument("--script", default="build.py")
+    p.add_argument("--out-var", default="TCW_OUT", help="switch that sets the output path")
+    p.add_argument("--env-prefix", default="TCW_",
+                   help="inherited switches with this prefix are cleared")
+    p = sub.add_parser("show", help="one board of a saved variant run, call by call")
+    p.add_argument("results", type=Path, help="folder written by the variant pipeline")
+    p.add_argument("board")
+    p.add_argument("--cand", required=True)
+    p.add_argument("--layer", default="contest", choices=["quiet", "contest"])
+    p.add_argument("--style", default="保守")
+    p = sub.add_parser("run-var", help="run one stage of a variant study from its spec")
+    p.add_argument("spec", type=Path)
+    p.add_argument("--stage", default="pilot", choices=["pilot", "main", "holdout"])
+    p.add_argument("--runs", type=Path, help="runs folder (default: <private root>/runs)")
+    p = sub.add_parser("replay-pack", help="isolated replay of a reproduction pack")
+    p.add_argument("pack", type=Path)
+    p.add_argument("dest", type=Path, help="new folder (removed first if it exists)")
+    p.add_argument("--stage", default="pilot", choices=["pilot", "main", "holdout"])
     args = parser.parse_args(argv)
+    if args.cmd == "replay-pack":
+        from tcwsim.experiment import study
+
+        return 1 if study.replay(args.pack, args.dest, args.stage) else 0
+    if args.cmd == "run-var":
+        from tcwsim.experiment import study
+        from tcwsim.experiment.spec import SpecError
+
+        try:
+            study.run_stage(args.spec, args.stage, args.runs)
+        except (study.StudyError, SpecError) as e:
+            print(f"錯誤：{e}", file=sys.stderr)
+            return 1
+        return 0
+    if args.cmd == "show":
+        from tcwsim.experiment import run_var
+
+        res, _ = run_var.load(args.results)
+        style = run_var.ALL if args.layer == "quiet" else args.style
+        print(run_var.show(res, args.board, args.cand, args.layer, style))
+        return 0
     if args.cmd == "convert":
         return convert(args.src, args.out)
     if args.cmd == "audit":
         return audit(args)
+    if args.cmd == "audit-diff":
+        return audit_diff(args)
+    if args.cmd == "variants":
+        return variants(args)
     return 2
+
+
+def audit_diff(args: argparse.Namespace) -> int:
+    from tcwsim.audit import diff
+
+    t0 = time.time()
+    d = diff.compare(args.old, args.new, args.n, args.seed, args.dealer, args.gold)
+    text = diff.render(d, args.top)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text, encoding="utf-8")
+        print(f"報告：{args.out}（{time.time() - t0:.0f} 秒）")
+    print(text.split("## 1.")[0])
+    return 0
+
+
+def variants(args: argparse.Namespace) -> int:
+    from tcwsim.experiment import variants as V
+
+    try:
+        specs = dict(V.parse_variant(x) for x in args.variant)
+        built = V.build(args.src, args.out, specs, base_hash=args.base_hash, script=args.script,
+                        out_var=args.out_var, env_prefix=args.env_prefix)
+    except V.VariantError as e:
+        print(f"錯誤：{e}", file=sys.stderr)
+        return 1
+    for b in built:
+        sw = ",".join(f"{k}={v}" for k, v in b.env.items()) or "（無開關）"
+        print(f"{b.name:12} {b.sha256[:12]}  {sw}")
+    print(f"清單：{Path(args.out) / 'variants.json'}")
+    return 0
 
 
 def audit(args: argparse.Namespace) -> int:

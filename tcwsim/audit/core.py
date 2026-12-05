@@ -80,6 +80,7 @@ class NodeInfo:
     unchecked: tuple[str, ...]     # hand fields bbDsl does not check
     catch_all: bool                # no hand condition at all
     preemptive: bool
+    cond: str = ""                 # hand condition and priority, canonical (AUD-03)
 
     @property
     def bid(self) -> str:
@@ -117,7 +118,15 @@ def node_info(node: Any, path: tuple[str, ...]) -> NodeInfo:
         unchecked=unchecked,
         catch_all=hand is None,
         preemptive=bool(getattr(m, "preemptive", False)) if m else False,
+        cond=_cond(hand, getattr(node, "priority", None)),
     )
+
+
+def _cond(hand: Any, priority: Any) -> str:
+    import json
+
+    h = hand.model_dump(mode="json", exclude_none=True) if hasattr(hand, "model_dump") else hand
+    return json.dumps({"hand": h, "priority": priority}, sort_keys=True, ensure_ascii=False)
 
 
 def walk(doc: Any) -> Iterator[tuple[tuple[str, ...], Any]]:

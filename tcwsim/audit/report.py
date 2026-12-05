@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from tcwsim.audit.core import (
     GAP_CODES,
@@ -66,20 +67,52 @@ def pair_key(p: Any) -> tuple[str, str, str]:
     return seq(p.path), sym(p.winner.bid), sym(p.loser.bid)
 
 
-def load_reviewed(path: str | Path | None) -> dict[tuple[str, str, str], str]:
+class ReviewEntry(str):
+    """The reason text of an accepted overlap, with the fingerprint of the two rules
+    (conditions and priorities) and the definition version it was accepted under."""
+
+    fp: str = ""
+    version: str = ""
+
+    def __new__(cls, reason: str, fp: str = "", version: str = "") -> Self:
+        e = super().__new__(cls, reason)
+        e.fp, e.version = fp, version
+        return e
+
+
+def pair_fp(p: Any) -> str:
+    """Fingerprint of an overlap: both rules' conditions and priorities (AUD-03)."""
+    raw = f"{p.winner.path}|{p.winner.cond}|{p.loser.path}|{p.loser.cond}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+
+
+def load_reviewed(path: str | Path | None) -> dict[tuple[str, str, str], ReviewEntry]:
     """Overlaps the partnership has looked at and accepted.
 
-    One per line: 叫序 ; 先試 ; 後試 ; 說明  (as printed in the report, e.g. 1♣–1♥ ; 2♥ ; 1NT ; §4.3 有支持先加叫)
+    One per line, as printed in the report:
+      叫序 ; 先試 ; 後試 ; 說明 [; 指紋 [; 定義版本]]
+    e.g. 1♣–1♥ ; 2♥ ; 1NT ; §4.3 有支持先加叫 ; 3f9a0c1d22 ; 9253bfcec995
+    With a fingerprint, the acceptance holds only while both rules are unchanged; a
+    line without one (older format) is accepted whatever the rules say.
     """
-    out: dict[tuple[str, str, str], str] = {}
+    out: dict[tuple[str, str, str], ReviewEntry] = {}
     if not path:
         return out
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         f = [x.strip() for x in line.split(" ; ")]
-        out[(f[0], f[1], f[2])] = f[3] if len(f) > 3 else ""
+        f += [""] * (6 - len(f))
+        out[(f[0], f[1], f[2])] = ReviewEntry(f[3], f[4], f[5])
     return out
+
+
+def accepted(p: Any, reviewed: dict) -> bool:
+    e = reviewed.get(pair_key(p))
+    if e is None:
+        return False
+    fp = getattr(e, "fp", "")
+    return not fp or fp == pair_fp(p)
 
 
 def render(s: Summary, doc: Any, gold: list[GoldResult] | None = None, top: int = 25,
@@ -92,8 +125,10 @@ def render(s: Summary, doc: Any, gold: list[GoldResult] | None = None, top: int 
                 if not any(k[0] == seq(x[0].path[:-1]) and k[2] == sym(x[0].bid) for k in reviewed)]
     every = sorted(s.pairs.values(), key=lambda p: -p.count)
     fallback = [p for p in every if p.loser.catch_all]
-    seen = [p for p in every if not p.loser.catch_all and pair_key(p) in reviewed]
-    pairs = [p for p in every if not p.loser.catch_all and pair_key(p) not in reviewed]
+    seen = [p for p in every if not p.loser.catch_all and accepted(p, reviewed)]
+    pairs = [p for p in every if not p.loser.catch_all and not accepted(p, reviewed)]
+    stale = {pair_key(p) for p in pairs if pair_key(p) in reviewed}
+    old_format = sum(1 for e in reviewed.values() if not getattr(e, "fp", ""))
     default_share = s.default_boards / s.opened if s.opened else 0
     labelled = any(k != "未標" for k in st["status"])
     unchecked_calls = sum(sum(c.values()) for c in s.unchecked_use.values())
@@ -113,7 +148,7 @@ def render(s: Summary, doc: Any, gold: list[GoldResult] | None = None, top: int 
     if labelled:
         w(f"| 3. 工作預設 | {default_share:.1%} 的牌經過【預】 | 條文沒寫、轉寫時補的收尾 |")
     else:
-        w("| 3. 工作預設 | 無法統計 | 定義檔沒有 `notes.status` 標記，分不出條文與轉寫者補的 |")
+        w("| 3. 工作預設 | 未標記 | 定義檔沒有 `notes.status` 標記，分不出條文與轉寫者補的，所以不顯示比例 |")
     w(f"| 4. 程式做不到 | {sum(st['unchecked'].values())} 個叫品有不執行的條件，實際用到 {unchecked_calls} 次 | 另有 {st['overrides']} 組情境覆寫（座位、身價、競叫）不執行 |")
     w(f"| 合理性（請看） | {sanity} 個旗標 | 最後合約看起來不對，可能屬於上面任何一類 |")
     if gold is not None:
@@ -123,6 +158,23 @@ def render(s: Summary, doc: Any, gold: list[GoldResult] | None = None, top: int 
     w(f"開叫 {s.opened:,} 副（{s.opened / s.n:.0%}）；開叫以後南北共 {s.calls:,} 個叫品。"
       f"叫牌樹 {st['nodes']:,} 個叫品，這次用到 {len(s.used):,} 個（{len(s.used) / st['nodes']:.0%}）。")
     w("")
+    gap_boards = len({b.seed for c in GAP_CODES for b in s.flags.get(c, [])})
+    bids = s.calls + s.opened
+    w("三種比例分開看（AUD-07）：")
+    w("")
+    w("| 節點被走到 | 規則確實執行 | 叫牌完整、可計分 |")
+    w("| ---: | ---: | ---: |")
+    w(f"| {len(s.used) / st['nodes']:.1%}（{len(s.used):,}／{st['nodes']:,} 個叫品） "
+      f"| {(bids - unchecked_calls) / bids:.1%}（{bids - unchecked_calls:,}／{bids:,} 個叫品沒有不執行的條件） "
+      f"| {(s.opened - gap_boards) / s.opened:.1%}（{s.opened - gap_boards:,}／{s.opened:,} 副沒有缺口） |"
+      if bids and s.opened else "| — | — | — |")
+    w("")
+    if stale:
+        w(f"> 已審檔裡有 {len(stale)} 組的規則（條件或優先順序）改過了，重新列在 2.2，標「已審但規則已改」。")
+        w("")
+    if old_format:
+        w(f"> 已審檔有 {old_format} 行沒有指紋（舊格式），規則改了也不會重新列出；建議從 2.2 複製新格式。")
+        w("")
 
     # 1 gaps
     w("## 1. 缺口：這手牌下一聲叫什麼？")
@@ -170,13 +222,15 @@ def render(s: Summary, doc: Any, gold: list[GoldResult] | None = None, top: int 
     w("看過覺得順序對，把那一行的「叫序 ; 先試 ; 後試 ; 理由」加進已審檔，下次就不再列。")
     w("")
     if pairs:
-        w("| 叫序 | 先試 | 後試 | 副數 | 後試被拿走的比例 | 排序方式 | status（先／後） | 種子 |")
-        w("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        w("| 叫序 | 先試 | 後試 | 副數 | 後試被拿走的比例 | 排序方式 | status（先／後） | 種子 | 指紋 |")
+        w("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for p in pairs[:top]:
             ratio = p.count / s.matched[p.loser.path] if s.matched[p.loser.path] else 0
-            w(f"| {seq(p.path)} | {sym(p.winner.bid)} {_cell(p.winner.desc, 30)} "
+            mark = "（已審但規則已改）" if pair_key(p) in stale else ""
+            w(f"| {seq(p.path)}{mark} | {sym(p.winner.bid)} {_cell(p.winner.desc, 30)} "
               f"| {sym(p.loser.bid)} {_cell(p.loser.desc, 30)} | {p.count} | {ratio:.0%} "
-              f"| {RANK_NAME[p.ranked_by]} | {p.winner.status}／{p.loser.status} | {p.seed} |")
+              f"| {RANK_NAME[p.ranked_by]} | {p.winner.status}／{p.loser.status} | {p.seed} "
+              f"| {pair_fp(p)} |")
     else:
         w("沒有。")
     w("")
