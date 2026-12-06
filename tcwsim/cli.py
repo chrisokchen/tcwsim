@@ -168,6 +168,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--top", type=int, default=25, help="rows per table")
     p.add_argument("--reviewed", type=Path, help="overlaps already accepted by the partnership")
     p.add_argument("--show", type=int, metavar="SEED", help="replay one deal call by call")
+    p.add_argument("--engine", default="bbdsl", choices=["bbdsl", "general"],
+                   help="bbdsl: bbDsl simulator, one dealer; general: tcwsim engine, "
+                        "dealer and vulnerability rotate (AUD-10)")
     p = sub.add_parser("audit-diff", help="compare the health check of two definitions")
     p.add_argument("old", type=Path)
     p.add_argument("new", type=Path)
@@ -270,10 +273,11 @@ def audit(args: argparse.Namespace) -> int:
     from tcwsim.audit import core, gold, report
 
     if args.show is not None:
-        print(report.show(core.load(args.definition), args.show, args.dealer))
+        print(report.show(core.load(args.definition), args.show, args.dealer, args.engine))
         return 0
     t0 = time.time()
-    doc, summary = core.run(args.definition, args.n, args.seed, args.dealer, progress=True)
+    doc, summary = core.run(args.definition, args.n, args.seed, args.dealer, progress=True,
+                            engine=args.engine)
     golds = gold.check(doc, args.gold) if args.gold else None
     text = report.render(summary, doc, golds, args.top, report.load_reviewed(args.reviewed))
     if args.out:

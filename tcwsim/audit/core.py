@@ -17,6 +17,15 @@ The four categories (plan §2.1):
                vulnerability / competition that the simulator does not run
 Plus contract sanity (shared rules in tcwsim.sanity.checker.contract_flags), which
 points at problems of any category.
+
+Engines (R2-10, PRD AUD-10): ``bbdsl`` (default, as in phase 2) bids with bbDsl's
+simulator from one dealer. ``general`` bids with tcwsim's uninterfered engine
+(legacy mode): the dealer and the vulnerability rotate from deal to deal, so seats 3
+and 4 and passed responders are checked too; overrides for seat, passed hand and
+vulnerability are applied, and sibling matching uses the effective (overridden)
+nodes. Two more flags: ``fallback`` (the definition had no call where the side owed
+one; the shared fallback bid) and ``cannot_run`` (bbDsl reported a condition or an
+override it could not run on the way).
 """
 
 from __future__ import annotations
@@ -42,9 +51,10 @@ from tcwsim.sanity.checker import Flag, contract_flags
 
 SUITS = ("spades", "hearts", "diamonds", "clubs")
 NS = ("N", "S")
-# HandConstraint fields that bbDsl's _matches_constraint does not check (bbDsl b14d413).
-UNCHECKED = ("suit_quality", "longest_suit", "second_suit", "bid_suit",
-             "support_for_partner", "conditions")
+# HandConstraint fields that bbDsl's _matches_constraint does not check: bbDsl's own
+# list (since B3, ``conditions`` any_of / all_of are checked and only what their
+# branches hold unchecked is listed, as ``conditions.<field>``).
+UNCHECKED = se.UNCHECKED_HAND_FIELDS
 FORCING_STOP = {"one_round": "F1", "game": "GF", "slam": "SL"}
 
 
@@ -111,7 +121,7 @@ def node_info(node: Any, path: tuple[str, ...]) -> NodeInfo:
     notes = getattr(m, "notes", None) if m else None
     nd = notes if isinstance(notes, dict) else {}
     hand = getattr(m, "hand", None) if m else None
-    unchecked = tuple(f for f in UNCHECKED if hand is not None and getattr(hand, f, None))
+    unchecked = se.unchecked_fields(hand)
     forcing = getattr(m, "forcing", None) if m else None
     return NodeInfo(
         path=path,
@@ -186,6 +196,7 @@ class Board:
     calls: list[Call]
     auction: list[tuple[str, str]]  # (seat, bid) incl. East-West
     flags: list[Flag] = field(default_factory=list)
+    vul: str = "none"
 
     @property
     def ns_bids(self) -> list[str]:
@@ -245,7 +256,7 @@ def analyse_deal(doc: Any, deal: Any, seed: int, dealer: str = "N") -> Board:
 
 def board_flags(b: Board, res: Any) -> list[Flag]:
     flags: list[Flag] = []
-    if any("no sufficient" in s.reasoning for s in res.auction):
+    if res is not None and any("no sufficient" in s.reasoning for s in res.auction):
         flags.append(Flag("insufficient", "樹裡的叫品低於前一叫"))
     bids = [c for c in b.calls if c.bid != "Pass"]
     if not bids:
@@ -277,7 +288,9 @@ def board_flags(b: Board, res: Any) -> list[Flag]:
 
 # --------------------------------------------------------------------------- summary
 
-GAP_CODES = ("forcing_stop", "gf_below_game", "insufficient")
+GAP_CODES = ("forcing_stop", "gf_below_game", "insufficient", "fallback")
+CANNOT_CODES = ("cannot_run",)
+ENGINES = ("bbdsl", "general")
 SANITY_CODES = ("too_low", "too_high", "short_trump", "nt_with_fit", "not_longest")
 
 
@@ -310,6 +323,7 @@ class Summary:
     shadow_seed: dict[tuple[str, ...], int] = field(default_factory=dict)
     used: Counter = field(default_factory=Counter)      # path -> uses (all NS bids)
     seeds: dict[str, int] = field(default_factory=dict)  # auction key -> first seed
+    engine: str = "bbdsl"
 
     def add(self, b: Board) -> None:
         self.n += 1
@@ -374,12 +388,103 @@ class Summary:
         return out
 
 
+def _tcw_hands(deal: Any) -> dict[str, Any]:
+    from tcwsim.engine.hand import Hand
+
+    def h(bh):
+        return Hand({"S": "".join(bh.spades), "H": "".join(bh.hearts),
+                     "D": "".join(bh.diamonds), "C": "".join(bh.clubs)})
+    return {"N": h(deal.north), "E": h(deal.east), "S": h(deal.south), "W": h(deal.west)}
+
+
+def rotation(i: int) -> tuple[str, str]:
+    """Dealer and vulnerability of deal ``i`` (the seed) in a rotating run."""
+    from tcwsim.report.records import VULS
+    return "NESW"[i % 4], VULS[(i // 4) % 4]
+
+
+def analyse_general(doc: Any, bidder: Any, deal: Any, seed: int, dealer: str = "N",
+                    vul: str = "none") -> Board:
+    """One deal bid by the general uninterfered engine (legacy mode), replayed
+    call by call against the effective tree (R2-10)."""
+    from bbdsl.core import contexts as C
+
+    from tcwsim.engine import uninterfered as U
+    from tcwsim.engine.public import to_bb
+
+    hands = {"N": deal.north, "E": deal.east, "S": deal.south, "W": deal.west}
+    t = U.bid_table(_tcw_hands(deal), bidder, dealer, vul, mode="legacy")
+    patterns = doc.definitions.patterns if doc.definitions else None
+    a = Auction(dealer=dealer)
+    calls: list[Call] = []
+    path: list[str] = []
+    auction: list[tuple[str, str]] = []
+    off_tree = False
+    for tr in t.trace:
+        bb = "Pass" if tr.call == "P" else to_bb(tr.call) if tr.call[0].isdigit() else tr.call
+        if tr.seat in NS:
+            ctx = U.context(a, "NS", vul)
+            if tr.layer == "fallback":
+                calls.append(Call(tr.seat, tuple(path), bb, None, not path, [], "fallback",
+                                  tr.rule_id))
+                off_tree = off_tree or tr.call != "P"
+            elif not path:
+                n = se._find_node_by_bid(doc.openings or [], bb) if bb != "Pass" else None
+                info = node_info(n, (bb,)) if n is not None else None
+                calls.append(Call(tr.seat, (), bb, info, True, [], "selection_rules", tr.rule_id))
+            elif not off_tree:
+                parent = se.navigate(doc, path, ctx)
+                cands, _ = C.children(parent, se._get_candidates(parent, doc), ctx, doc.contexts)
+                eff = [C.effective_node(n, ctx, doc.contexts)[0] for n in cands]
+                ranked = se._rank_candidates(eff)
+                by = "priority" if any(getattr(n, "priority", None) is not None for n in eff)                     else "specificity"
+                matched = [node_info(n, (*path, n.bid)) for n in ranked
+                           if getattr(n, "bid", None) and se._matches_constraint(
+                               hands[tr.seat], getattr(n.meaning, "hand", None) if n.meaning
+                               else None, shape_patterns=patterns)]
+                info = next((x for x in matched if x.bid == bb), None)
+                calls.append(Call(tr.seat, tuple(path), bb, info, False, matched, by, tr.rule_id))
+            if tr.call != "P":
+                path.append(bb)
+        auction.append((tr.seat, bb))
+        a.add(tr.call)
+    board = Board(seed, dealer, hands, calls, auction)
+    board.vul = vul
+    board.flags = board_flags(board, None)
+    if t.fallback_bids:
+        board.flags.append(Flag("fallback", "定義檔沒有叫品，由共用收尾補叫："
+                                + "、".join(c.reasoning for c in calls
+                                           if c.ranked_by == "fallback" and c.bid != "Pass")))
+    if "illegal" in t.flags:
+        board.flags.append(Flag("insufficient", "樹裡的叫品低於前一叫"))
+    if t.skipped:
+        board.flags.append(Flag("cannot_run", "；".join(dict.fromkeys(t.skipped))))
+    return board
+
+
+def analyse_seed(doc: Any, bidder: Any, seed: int) -> Board:
+    """The general engine on deal ``seed``; dealer and vulnerability follow the seed,
+    so ``--show SEED`` replays the same table."""
+    d, v = rotation(seed)
+    return analyse_general(doc, bidder, se.generate_deal(seed=seed), seed, d, v)
+
+
 def run(doc_path: str | Path, n: int, seed0: int = 1, dealer: str = "N",
-        progress: bool = False) -> tuple[Any, Summary]:
+        progress: bool = False, engine: str = "bbdsl") -> tuple[Any, Summary]:
+    if engine not in ENGINES:
+        raise ValueError(engine)
     doc = load(doc_path)
     s = Summary(str(doc_path))
+    s.engine = engine
+    bidder = None
+    if engine == "general":
+        from tcwsim.engine.system import DefinitionBidder
+        bidder = DefinitionBidder(doc)
     for i in range(n):
-        s.add(analyse(doc, seed0 + i, dealer))
+        if bidder is None:
+            s.add(analyse(doc, seed0 + i, dealer))
+        else:
+            s.add(analyse_seed(doc, bidder, seed0 + i))
         if progress and (i + 1) % 1000 == 0:
             print(f"  {i + 1}/{n}", flush=True)
     return doc, s

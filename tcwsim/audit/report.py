@@ -14,6 +14,7 @@ from tcwsim.audit.core import (
     Call,
     Summary,
     analyse,
+    analyse_seed,
     hand_str,
     static_scan,
 )
@@ -21,7 +22,7 @@ from tcwsim.audit.gold import GoldResult
 
 SYM = {"S": "♠", "H": "♥", "D": "♦", "C": "♣"}
 GAP_NAME = {"forcing_stop": "停在迫叫叫品", "gf_below_game": "GF 停在局下",
-            "insufficient": "樹裡的叫品低於前一叫"}
+            "insufficient": "樹裡的叫品低於前一叫", "fallback": "欠一叫但定義檔沒有叫品（共用收尾補叫）"}
 SANITY_NAME = {"too_low": "牌力夠卻叫太低（26 點以上沒進局，或 33 點以上沒滿貫）",
                "too_high": "21 點以下叫到成局，又沒有九張配合",
                "short_trump": "王牌不到七張",
@@ -53,6 +54,8 @@ def _gap_rows(s: Summary, code: str, top: int) -> list[str]:
     by: dict[str, list[Board]] = defaultdict(list)
     for b in boards:
         by[b.key].append(b)
+    if code == "fallback":
+        return _fallback_rows(boards, top)
     rows = []
     for key, bs in sorted(by.items(), key=lambda kv: -len(kv[1]))[:top]:
         b = bs[0]
@@ -60,6 +63,22 @@ def _gap_rows(s: Summary, code: str, top: int) -> list[str]:
         who = "S" if last.seat == "N" else "N"
         rows.append(f"| {seq(b.ns_bids)} | {len(bs)} | {b.seed} | {who} | {hand_str(b.hands[who])} "
                     f"| {_cell(last.node.desc if last.node else '', 40)} |")
+    return rows
+
+
+def _fallback_rows(boards: list[Board], top: int) -> list[str]:
+    """Where the general engine's fallback first bid: the auction up to there and the
+    hand that had no call in the definition."""
+    by: dict[str, list[tuple[Board, Any, Any]]] = defaultdict(list)
+    for b in boards:
+        i = next(k for k, c in enumerate(b.calls) if c.ranked_by == "fallback" and c.bid != "Pass")
+        prev = [c for c in b.calls[:i] if c.bid != "Pass"]
+        by[seq([c.bid for c in prev])].append((b, b.calls[i], prev[-1] if prev else None))
+    rows = []
+    for key, xs in sorted(by.items(), key=lambda kv: -len(kv[1]))[:top]:
+        b, c, last = xs[0]
+        rows.append(f"| {key} | {len(xs)} | {b.seed} | {c.seat} | {hand_str(b.hands[c.seat])} "
+                    f"| {_cell(last.node.desc if last is not None and last.node else '', 40)} |")
     return rows
 
 
@@ -136,20 +155,28 @@ def render(s: Summary, doc: Any, gold: list[GoldResult] | None = None, top: int 
     w = L.append
     w(f"# 制度健檢報告：{Path(s.doc_path).name}")
     w("")
-    w(f"> 隨機 {s.n:,} 副，北家發牌，東西全程 Pass（bbDsl 引擎叫牌，tcwsim 逐叫檢查）。")
-    w("> 每一題都附種子；重演：`tcwsim audit <定義檔> --show <種子>`。")
+    if s.engine == "general":
+        w(f"> 隨機 {s.n:,} 副，發牌者與身價隨種子輪替，東西全程 Pass（tcwsim 通用引擎叫牌，套用座位、"
+          "已 Pass、身價覆寫，tcwsim 逐叫檢查）。")
+        w("> 每一題都附種子；重演：`tcwsim audit <定義檔> --engine general --show <種子>`。")
+    else:
+        w(f"> 隨機 {s.n:,} 副，北家發牌，東西全程 Pass（bbDsl 引擎叫牌，tcwsim 逐叫檢查）。")
+        w("> 每一題都附種子；重演：`tcwsim audit <定義檔> --show <種子>`。")
     w("")
     w("## 0. 摘要")
     w("")
     w("| 類別 | 數量 | 說明 |")
     w("| --- | --- | --- |")
-    w(f"| 1. 缺口 | {gaps} 副 | 停在迫叫叫品、GF 停在局下、叫品低於前一叫 |")
+    w(f"| 1. 缺口 | {gaps} 副 | 停在迫叫叫品、GF 停在局下、叫品低於前一叫"
+      + ("、欠一叫但定義檔沒有叫品" if s.engine == "general" else "") + " |")
     w(f"| 2. 衝突或被遮蔽 | {len(shadowed)} 個叫品幾乎叫不到；{len(pairs)} 組重疊待看 | 同一手牌同時符合兩個叫品，前面的先被選（已審 {len(seen)} 組不列） |")
     if labelled:
         w(f"| 3. 工作預設 | {default_share:.1%} 的牌經過【預】 | 條文沒寫、轉寫時補的收尾 |")
     else:
         w("| 3. 工作預設 | 未標記 | 定義檔沒有 `notes.status` 標記，分不出條文與轉寫者補的，所以不顯示比例 |")
-    w(f"| 4. 程式做不到 | {sum(st['unchecked'].values())} 個叫品有不執行的條件，實際用到 {unchecked_calls} 次 | 另有 {st['overrides']} 組情境覆寫（座位、身價、競叫）不執行 |")
+    over = (f"{st['overrides']} 組情境覆寫：座位、已 Pass、身價已套用，{len(s.flags.get('cannot_run', []))} 副遇到無法判斷的"
+            if s.engine == "general" else f"另有 {st['overrides']} 組情境覆寫（座位、身價、競叫）不執行")
+    w(f"| 4. 程式做不到 | {sum(st['unchecked'].values())} 個叫品有不執行的條件，實際用到 {unchecked_calls} 次 | {over} |")
     w(f"| 合理性（請看） | {sanity} 個旗標 | 最後合約看起來不對，可能屬於上面任何一類 |")
     if gold is not None:
         ok = sum(g.tag != "XX" for g in gold)
@@ -281,7 +308,15 @@ def render(s: Summary, doc: Any, gold: list[GoldResult] | None = None, top: int 
     for f, c in st["unchecked"].most_common():
         use = sum(s.unchecked_use[f].values())
         w(f"| 手牌條件 `{f}` | {c} 個叫品 | 寫了但不檢查；這次被叫出 {use} 次，條件等於沒寫 |")
-    w(f"| 情境覆寫（`context_overrides`） | {st['overrides']} 組 | 座位、身價、已 Pass、敵方介入，引擎都不讀 |")
+    if s.engine == "general":
+        cr = s.flags.get("cannot_run", [])
+        items = Counter(x.split(":", 1)[1] for b in cr for f in b.flags if f.code == "cannot_run"
+                        for x in f.detail.split("；") if ":" in x)
+        top_items = "、".join(f"`{k}` {v}" for k, v in items.most_common(5))
+        w(f"| 情境覆寫（`context_overrides`） | {st['overrides']} 組 | 座位、已 Pass、身價已套用；"
+          f"仍無法判斷或不能執行的有 {len(cr)} 副{('：' + top_items) if top_items else ''} |")
+    else:
+        w(f"| 情境覆寫（`context_overrides`） | {st['overrides']} 組 | 座位、身價、已 Pass、敵方介入，引擎都不讀 |")
     w(f"| 防守叫牌（`defensive`、`defense_to`） | {st['defensive']}＋{st['defense_to']} 組 | 引擎不執行 |")
     w(f"| 特約（`conventions`） | {st['conventions']} 項 | 只列名稱，滿貫工具等不執行 |")
     if gold is not None:
@@ -344,10 +379,15 @@ def pairs_tsv(s: Summary) -> str:
     return "\n".join(rows) + "\n"
 
 
-def show(doc: Any, seed: int, dealer: str = "N") -> str:
+def show(doc: Any, seed: int, dealer: str = "N", engine: str = "bbdsl") -> str:
     """One deal, call by call: what matched and what was chosen."""
-    b = analyse(doc, seed, dealer)
-    L = [f"種子 {seed}，{dealer} 發牌，東西全程 Pass"]
+    if engine == "general":
+        from tcwsim.engine.system import DefinitionBidder
+        b = analyse_seed(doc, DefinitionBidder(doc), seed)
+        L = [f"種子 {seed}，{b.dealer} 發牌，身價 {b.vul}，東西全程 Pass（通用引擎）"]
+    else:
+        b = analyse(doc, seed, dealer)
+        L = [f"種子 {seed}，{dealer} 發牌，東西全程 Pass"]
     for seat in "NESW":
         L.append(f"  {seat} {hand_str(b.hands[seat])}")
     L.append("叫序：" + seq(b.ns_bids))

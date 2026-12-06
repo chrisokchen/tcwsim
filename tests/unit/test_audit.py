@@ -159,3 +159,52 @@ def test_matches_agree_with_engine_on_random_deals(doc):
         for c in b.calls:
             if not c.opening and c.bid != "Pass":
                 assert c.matches and c.matches[0].bid == c.bid
+
+
+# ------------------------------------------------------- general engine (R2-10)
+@pytest.fixture(scope="module")
+def bidder(doc):
+    from tcwsim.engine.system import DefinitionBidder
+    return DefinitionBidder(doc)
+
+
+def test_general_engine_matches_the_same_nodes(doc, bidder):
+    b = core.analyse_general(doc, bidder, FIT, seed=0)
+    assert b.ns_bids == ["1S", "2NT", "4S"]
+    assert [m.bid for m in b.calls[1].matches] == ["2NT", "4S", "2C", "1NT"]
+    assert b.calls[2].node.is_default and not b.flags
+
+
+def test_general_engine_flags_the_missing_continuation(doc, bidder):
+    b = core.analyse_general(doc, bidder, NOFIT, seed=0)
+    assert b.ns_bids[:2] == ["1S", "2C"] and len(b.ns_bids) > 2   # North owes a call
+    assert [f.code for f in b.flags][:1] == ["fallback"]
+    fb = next(c for c in b.calls if c.ranked_by == "fallback")
+    assert fb.seat == "N" and fb.node is None
+
+
+def test_general_engine_equals_bbdsl_from_north_without_vulnerability(doc, bidder):
+    for seed in range(200):
+        old = core.analyse(doc, seed)
+        new = core.analyse_general(doc, bidder, core.se.generate_deal(seed=seed), seed)
+        if any(f.code == "fallback" for f in new.flags):
+            assert any(f.code == "forcing_stop" for f in old.flags)
+            continue
+        assert new.ns_bids == old.ns_bids, seed
+        assert [[m.bid for m in c.matches] for c in new.calls] == \
+            [[m.bid for m in c.matches] for c in old.calls], seed
+
+
+def test_general_engine_rotates_by_seed_and_reports(doc):
+    assert [core.rotation(i) for i in (0, 1, 4, 17)] == [
+        ("N", "none"), ("E", "none"), ("N", "NS"), ("E", "none")]
+    s = core.Summary("t", engine="general")
+    from tcwsim.engine.system import DefinitionBidder
+    bd = DefinitionBidder(doc)
+    for seed in range(40):
+        s.add(core.analyse_seed(doc, bd, seed))
+    text = report.render(s, doc)
+    assert "發牌者與身價隨種子輪替" in text and "欠一叫但定義檔沒有叫品" in text
+    assert "--engine general --show" in text
+    out = report.show(doc, 5, engine="general")
+    assert out.startswith("種子 5，E 發牌，身價 NS")

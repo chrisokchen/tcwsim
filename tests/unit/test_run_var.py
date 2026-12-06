@@ -164,3 +164,20 @@ def test_save_load_show(setup, tmp_path):
     assert "| 1 | N | 1S |" in text and text.startswith("# 牌號")
     from tcwsim.cli import main
     assert main(["show", str(tmp_path / "r"), p.board_id, "--cand", "cont"]) == 0
+
+
+def test_general_engine_gives_the_same_quiet_layer(setup):
+    """R2-8: the quiet layer bid by the general uninterfered engine equals the
+    situation engine's, board by board, where the definition has no seat or
+    vulnerability override that applies (the toy has none for a first-seat 1M)."""
+    base, cands, boards, full, _ = setup
+    gen = RV.run(boards, base, cands, layers=["quiet"], styles=STYLES, n_natural=N,
+                 engine="uninterfered")
+    for c in EDITS:
+        assert _by_board(gen, c, "quiet", RV.ALL) == _by_board(full, c, "quiet", RV.ALL)
+    old = {(t.arm, t.board_id, t.vul): t.calls for t in full.tables if t.layer == "quiet"}
+    assert all(old[(t.arm, t.board_id, t.vul)] == t.calls for t in gen.tables)
+    with pytest.raises(ValueError):
+        RV.run(boards[:5], base, cands, layers=LAYERS, styles=STYLES, engine="uninterfered")
+    with pytest.raises(ValueError):
+        RV.run(boards[:5], base, cands, layers=["quiet"], styles=STYLES, engine="other")

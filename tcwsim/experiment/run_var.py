@@ -19,6 +19,12 @@ the base's, so its pair is exactly what a full run gives (0 where scorable; wher
 base table is unscorable the pair is unscorable too, never a free 0). The base is
 always bid. The report keeps four columns: possibly affected (run), first difference
 found, proven identical (skipped), undeterminable (unscorable).
+
+Engine (R2-8): ``situation`` (default) is the R1 engine of the 1M studies;
+``uninterfered`` bids the quiet layer with the general engine (North deals,
+East-West pass, bbDsl overrides for seat and vulnerability applied, shared fallback
+v1). The general engine may bid differently by vulnerability, so it bids each
+vulnerability; it has no contest layer and no study hooks.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ from typing import Any
 import numpy as np
 
 from tcwsim.engine import situation as S
+from tcwsim.engine import uninterfered as U
 from tcwsim.engine.hand import VULS, parse_deal
 from tcwsim.engine.system import DefinitionBidder
 from tcwsim.experiment.scoring import pair_board
@@ -144,7 +151,14 @@ def _styles_for(layer: str, styles: list[str]) -> list[str]:
     return [ALL] if layer == "quiet" else list(styles)
 
 
-def _bid(hands, ns, layer, vul, style, mode, hooks):
+ENGINES = ("situation", "uninterfered")
+
+
+def _bid(hands, ns, layer, vul, style, mode, hooks, engine="situation"):
+    if engine == "uninterfered":
+        t = U.bid_table(hands, ns, "N", vul, mode=mode)
+        return S.BoardRun(list(t.calls), t.contract, t.trace, t.state, t.reason, False, [],
+                          list(t.flags))
     return S.bid_board(hands, ns, LAYER[layer], vul, "保守" if style == ALL else style,
                        mode=mode, hooks=hooks)
 
@@ -153,7 +167,12 @@ def run(boards: list[Board], base: DefinitionBidder, cands: dict[str, Definition
         layers: list[str], styles: list[str], mode: str = "strict", shortcut: str = "none",
         hooks: Any = None, experiment: str = "", batch: str = "",
         n_natural: int | None = None, keep_tables: bool = True,
-        progress: Callable[[int], None] | None = None) -> VarResult:
+        progress: Callable[[int], None] | None = None,
+        engine: str = "situation") -> VarResult:
+    if engine not in ENGINES:
+        raise ValueError(engine)
+    if engine == "uninterfered" and (layers != ["quiet"] or hooks is not None):
+        raise ValueError("the uninterfered engine runs the quiet layer only, without hooks")
     res = VarResult(experiment, batch, mode, shortcut, n_natural)
     sc = Shortcut(base, cands) if shortcut == "first_response" else None
     if sc is not None and hooks is not None:
@@ -181,9 +200,9 @@ def run(boards: list[Board], base: DefinitionBidder, cands: dict[str, Definition
                 tabs: dict[str, list[R.TableRun]] = {}
                 for arm, ns in arms.items():
                     once = _bid(hands, ns, layer, "none", style, mode, hooks) \
-                        if layer == "quiet" else None
+                        if layer == "quiet" and engine == "situation" else None
                     tabs[arm] = [
-                        table_run(once or _bid(hands, ns, layer, v, style, mode, hooks),
+                        table_run(once or _bid(hands, ns, layer, v, style, mode, hooks, engine),
                                   dd=bd.dd or {}, vul=v, pbn=bd.pbn, arm=arm, layer=layer,
                                   style=style, mode=mode, experiment=experiment, batch=batch,
                                   board_id=str(bd.board))
