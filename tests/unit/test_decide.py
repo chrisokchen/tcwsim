@@ -116,3 +116,55 @@ def test_sample_size_formula():
     n = sample_size(0.0053, 4, 0.025)
     assert n == int(np.ceil((1.96 * 24 * 0.0053 * 4 / 0.025) ** 2))
     assert 1500 < n < 1700                            # PRD §9.3: about 1,600
+
+
+# ------------------------------------------------- holdout per style, rule v2
+MAIN = {"保守": I(0.074, 0.059, 0.088, 0), "積極": I(0.062, 0.050, 0.075, 0)}
+
+
+def test_holdout_checked_style_by_style():
+    ok = D.decide(MAIN, DELTA, 0.025, holdout={"保守": I(0.087, 0.072, 0.103, 0),
+                                                "積極": I(0.073, 0.060, 0.088, 0)})
+    assert ok.sentence == D.SUPPORT_CAND and ok.notes == []
+    # only the second style reverses: the single-interval form would not see it
+    bad = D.decide(MAIN, DELTA, 0.025, holdout={"保守": I(0.08, 0.06, 0.10, 0),
+                                                 "積極": I(-0.04, -0.07, -0.01, 0)})
+    assert bad.sentence == D.HOLDOUT_FAIL and bad.stability.endswith("積極")
+    first_only = D.decide(MAIN, DELTA, 0.025, holdout=I(0.08, 0.06, 0.10, 0))
+    assert first_only.sentence == D.SUPPORT_CAND
+    # same direction but one style below the threshold: kept, with a note
+    near = D.decide(MAIN, DELTA, 0.025, holdout={"保守": I(0.08, 0.06, 0.10, 0),
+                                                  "積極": I(0.04, 0.02, 0.06, 0)})
+    assert near.sentence == D.SUPPORT_CAND
+    assert near.notes == ["保留批次的點估計低於門檻：積極"]
+
+
+def test_rule_v2_direction_pending_when_missing_could_flip():
+    styles = {"保守": I(0.10, 0.08, 0.12, 0), "積極": I(0.09, 0.07, 0.11, 0)}
+    v1 = D.decide(styles, DELTA, 0.025, missing={"保守": (-0.2, 0.5), "積極": (0.01, 0.3)})
+    assert v1.rule == "v1" and v1.sentence == D.SUPPORT_CAND        # v1 ignores missing
+    v2 = D.decide(styles, DELTA, 0.025, missing={"保守": (-0.2, 0.5), "積極": (0.01, 0.3)},
+                  rule="v2")
+    assert v2.rule == "v2" and v2.sentence.startswith("全體方向待定：")
+    assert "（保守）" in v2.sentence and v2.sentence.endswith(D.SUPPORT_CAND)
+    calm = D.decide(styles, DELTA, 0.025, missing={"保守": (0.01, 0.5)}, rule="v2")
+    assert calm.sentence == D.SUPPORT_CAND
+    base = D.decide({"保守": I(-0.1, -0.12, -0.08, 0)}, DELTA, 0.025,
+                    missing={"保守": (-0.3, 0.02)}, rule="v2")
+    assert base.sentence.startswith("全體方向待定") and base.sentence.endswith(D.SUPPORT_BASE)
+    none = D.decide({"保守": I(0.0, -0.1, 0.1, 0)}, DELTA, 0.025,
+                    missing={"保守": (-1, 1)}, rule="v2")
+    assert none.sentence == D.UNDETERMINED                          # no direction to flip
+    with pytest.raises(ValueError, match="v9"):
+        D.decide(styles, DELTA, rule="v9")
+
+
+@pytest.mark.parametrize("name", ["q1", "q2", "synthetic"])
+def test_rule_v2_equals_v1_without_missing(name):
+    cases = {"q1": {"保守": I(0.141, 0.123, 0.158, 0), "積極": I(0.076, 0.061, 0.091, 0)},
+             "q2": {"保守": I(0.003, -0.002, 0.008, 0)},
+             "synthetic": {"保守": I(-0.06, -0.09, -0.03, 0)}}
+    a = D.decide(cases[name], DELTA, 0.025)
+    b = D.decide(cases[name], DELTA, 0.025, rule="v2")
+    assert (a.sentence, a.direction, a.size, a.stability) == \
+        (b.sentence, b.direction, b.size, b.stability)

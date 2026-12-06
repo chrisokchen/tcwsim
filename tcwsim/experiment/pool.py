@@ -108,16 +108,19 @@ class DDCache:
         self.sources[fp] = source
 
     def ensure(self, pbns: Iterable[str], solver: Solver | None = None,
-               source: str = "solved") -> dict[str, dict]:
-        """Tables for every deal; only deals without a complete table are solved."""
+               source: str = "solved", chunk: int = 256) -> dict[str, dict]:
+        """Tables for every deal; only deals without a complete table are solved.
+        Solved in chunks, each written before the next starts: an interruption
+        loses at most one chunk."""
         pbns = list(dict.fromkeys(pbns))
         need = [p for p in pbns if self.get(p) is None]
-        if need:
-            if solver is None:
-                from tcwsim.dd.solver import dd_tables as solver
-            for p, t in zip(need, solver(need), strict=True):
+        if need and solver is None:
+            from tcwsim.dd.solver import dd_tables as solver
+        for i in range(0, len(need), chunk):
+            part = need[i:i + chunk]
+            for p, t in zip(part, solver(part), strict=True):
                 self.put(p, t, source)
-            self.solved += len(need)
+            self.solved += len(part)
         return {p: self.get(p) for p in pbns}
 
     def import_tables(self, items: Iterable[tuple[str, dict]], source: str) -> int:

@@ -12,7 +12,11 @@ writes, under ``<runs>/<name>/<stage>/``: the pool, results, the minimal and ful
 reports, the review sheet, notes.md (once) and a reproduction pack.
 
 Supported in R1 (anything else is refused by name, not ignored): dealer N, openings
-1H/1S, East by opponent style, South ``support_min``.
+1H/1S, East by opponent style, South ``support_min``, all four vulnerabilities,
+``breakdown`` by M / resp / vul, ``pending`` (open decisions for the report), rules
+v1 / v2. Not yet: ``sensitivity``, ``reference``, ``source``, ``review``, the
+``*_per_occurrence`` standards.
+The holdout report takes the main sample's conclusion and checks it style by style.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from tcwsim.experiment.pool import Condition, DDCache, Pool
 from tcwsim.experiment.spec import SpecError, load_spec, private_root
 from tcwsim.opponents import after_1M
 from tcwsim.report import var_report as VR
+from tcwsim.stats import decide as D
 
 STAGES = {"pilot": ("standards.pilot_boards", "seeds.pilot"),
           "main": ("standards.main_boards", "seeds.main"),
@@ -54,6 +59,16 @@ def _supported(spec) -> None:
         bad.append(f"styles 只支援 {list(after_1M.STYLES)}")
     if set(spec.get("layers")) - set(RV.LAYER):
         bad.append(f"layers 只支援 {list(RV.LAYER)}")
+    for k in ("sensitivity", "reference", "source", "review",
+              "standards.min_effect_per_occurrence", "standards.ci_halfwidth_per_occurrence"):
+        if spec.get(k) is not None:
+            bad.append(f"{k} 在 R1 的 run-var 還沒有實作（請先拿掉，不會默默略過）")
+    vul = spec.get("scoring.vul")
+    if vul is not None and sorted(vul) != sorted(["none", "NS", "EW", "both"]):
+        bad.append("scoring.vul 只支援四種身價全算")
+    extra = set(spec.get("breakdown") or []) - set(VR.BREAKDOWN_KEYS)
+    if extra:
+        bad.append(f"breakdown 不支援 {sorted(extra)}（可用：{list(VR.BREAKDOWN_KEYS)}）")
     want = spec.get("engine.opponents")
     if want and want != after_1M.VERSION:
         bad.append(f"engine.opponents 是 {want}，程式裡的對手規則是 {after_1M.VERSION}")
@@ -102,15 +117,26 @@ def run_stage(spec_path, stage: str, runs: Path | None = None, *, batch: int = 1
 
     std = VR.Standards(primary=spec.get("standards.primary"),
                        delta=spec.get("standards.min_effect_per24", 0.0),
-                       target_half=spec.get("standards.ci_halfwidth_per24"))
+                       target_half=spec.get("standards.ci_halfwidth_per24"),
+                       rule=spec.get("standards.decision_rule", D.RULE_VERSION))
+    main = None
+    limits = ["對手規則 after_1M-v0.1 尚未經搭檔審閱",
+              "東家第一輪固定 Pass（只用東家 Pass 的機會）"]
+    if stage == "holdout":
+        if (run_dir / "main" / "cells.json").exists():
+            main, _ = RV.load(run_dir / "main")
+        else:
+            limits.append("找不到主跑結果，保留批次只能單獨判讀，沒有和主跑對照")
     head = VR.Header(title=f"{spec.name}（{stage}）", question=spec.get("question"),
+                     hypothesis=spec.get("hypothesis") or "",
                      definitions=hashes, opponents=after_1M.VERSION,
                      seeds={stage: seed}, command=f"tcwsim run-var {spec_path} --stage {stage}",
                      status="內部試算")
     text, pbn = VR.render(res, names, layers, head, std, folder=str(folder),
                           validation=[f"鎖定狀態：{lock.check(spec, hashes).stage}"],
-                          limits=["對手規則 after_1M-v0.1 尚未經搭檔審閱",
-                                  "東家第一輪固定 Pass（只用東家 Pass 的機會）"])
+                          limits=limits, decisions=list(spec.get("pending") or []),
+                          breakdown_keys=tuple(spec.get("breakdown") or ("M", "resp")),
+                          main=main)
     review, ids = VR.review_sheet(res, names[0], std.primary, styles[0])
     VR.write(folder, text, pbn, review, ids, f"{spec.name}/{stage}", after_1M.VERSION)
     results = [folder / f for f in ("tables.jsonl.gz", "pairs.jsonl.gz", "cells.json",

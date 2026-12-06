@@ -120,3 +120,47 @@ def test_isolated_replay_from_pack(priv, tmp_path_factory):
     with pytest.raises(ValueError, match="cont"):
         study.replay(bad, tmp_path_factory.mktemp("bad2") / "r", "pilot",
                      progress=lambda *_: None)
+
+
+def test_report_options_and_holdout_against_main(priv):
+    """breakdown by vul, pending decisions in section 11, rule v2, and the holdout
+    report taking the main conclusion style by style."""
+    _, spec = priv
+    text = (SPEC.replace("decision_rule: v1", "decision_rule: v2\n  main_boards: 4000")
+            + "breakdown: [M, vul]\npending: [收緊版門檻請確認]\n"
+            + "hypothesis: 續叫改 3NT 比較好\n")
+    spec.write_text(text, encoding="utf-8")
+    quiet = {"progress": lambda *_: None}
+    pilot = study.run_stage(spec, "pilot", **quiet)
+    rep = (pilot / "report-full.md").read_text(encoding="utf-8")
+    assert "依 vul" in rep and "| both |" in rep and "全部牌都是這個身價" in rep
+    assert "- 收緊版門檻請確認" in rep and "判讀規則 v2" in rep
+    assert "假設（事前寫下）：續叫改 3NT 比較好" in rep
+    assert "| 次序 | 北 | 東 | 南 | 西 |" in (pilot / "report.md").read_text(encoding="utf-8")
+    # pending may change after the pilot (it is report text, not a standard)
+    spec.write_text(text.replace("[收緊版門檻請確認]", "[已確認]"), encoding="utf-8")
+    study.run_stage(spec, "main", **quiet)
+    spec.write_text(text.replace("[收緊版門檻請確認]", "[已確認, 封存後補記]"), encoding="utf-8")
+    hold = study.run_stage(spec, "holdout", **quiet)       # report text only: allowed
+    rep = (hold / "report-full.md").read_text(encoding="utf-8")
+    assert "結論以主跑為準，逐風格對照這個保留批次" in rep
+    assert "| 風格 | 主跑 | 保留批次 | 方向一致 |" in rep and "- 封存後補記" in rep
+
+
+@pytest.mark.parametrize(("add", "word"), [
+    ("breakdown: [M, seat]\n", "breakdown"),
+    ("sensitivity: {wide: defs/cont.bbdsl.yaml}\n", "sensitivity"),
+    ("review: {boards: 30}\n", "review"),
+])
+def test_unread_fields_refused(priv, add, word):
+    _, spec = priv
+    spec.write_text(SPEC + add, encoding="utf-8")
+    with pytest.raises(study.StudyError, match=word):
+        study.run_stage(spec, "pilot", progress=lambda *_: None)
+
+
+def test_scoring_vul_subset_refused(priv):
+    _, spec = priv
+    spec.write_text(SPEC.replace("vul: [none, NS, EW, both]", "vul: [none]"), encoding="utf-8")
+    with pytest.raises(study.StudyError, match="scoring.vul"):
+        study.run_stage(spec, "pilot", progress=lambda *_: None)

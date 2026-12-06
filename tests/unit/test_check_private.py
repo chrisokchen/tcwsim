@@ -25,12 +25,12 @@ def test_public_toy_definition_passes():
 
 
 def test_private_definition_blocked():
-    r = run({"ccwLog/1201def-TCW-v1.3_Opus55.bbdsl.yaml": "x"})
+    r = run({"ccwLog/mysystem-v1.bbdsl.yaml": "x"})
     assert r.blocked and r.blocked[0][1] == "private folder"
 
 
 def test_same_name_moved_elsewhere_still_blocked():
-    r = run({"tcwsim/systems/1201def-TCW-v1.3_Opus55.bbdsl.yaml": "x"})
+    r = run({"tcwsim/systems/mysystem-v1.bbdsl.yaml": "x"})
     assert r.blocked and "definition" in r.blocked[0][1]
     r = run({"tests/fixtures/TCW.bbdsl.yaml": "x"})
     assert r.blocked and "ALLOWED" in r.blocked[0][1]

@@ -118,6 +118,11 @@ uv run tcwsim convert <放 mpAll .xls 的資料夾> data
 .venv/Scripts/python tools/check_private.py
 ```
 
+設定檔（`kind: variant`）中 `run-var` 會讀的選填欄位：`breakdown`（M／resp／vul）、`pending`
+（列在報告第 11 節，封存後仍可改）、`standards.decision_rule`（v1；v2 在未評分的牌可能翻轉方向時，
+結論首句寫「全體方向待定」）。還沒實作的欄位（`sensitivity`、`reference`、`source`、`review`、
+`*_per_occurrence`）會被點名拒絕，不會默默略過。保留批次的報告以主跑結論為準，逐風格對照。
+
 測試分組（`pyproject.toml` 的 markers）：
 
 ```bash
@@ -125,6 +130,9 @@ uv run tcwsim convert <放 mpAll .xls 的資料夾> data
 .venv/Scripts/python -m pytest -m "private and not slow"       # 私有組：需要私有資料夾
 .venv/Scripts/python -m pytest -m "private and slow"           # 舊研究的完整重演（數分鐘到數十分鐘）
 ```
+
+`tests/private/` 裡是公開的測試骨架：制度檔名、邊界牌、預期叫序與研究規則都放在私有案例包
+`<私有資料夾>/fixtures/cases.json`，沒有這個檔時整組略過。
 
 ## 資料格式備忘
 

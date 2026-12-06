@@ -123,3 +123,26 @@ def test_real_solver_small(tmp_path):
     assert PL.complete(t) and t["N"]["S"] == t["S"]["S"] and 0 <= t["N"]["S"] <= 13
     line = json.loads(cache.path.read_text(encoding="utf-8").splitlines()[0])
     assert line["endplay"] == PL.endplay_version() != "none"
+
+
+def test_dd_cache_keeps_solved_chunks_after_a_crash(tmp_path, defs):
+    """Solved in chunks, each written at once: a crash in the third chunk keeps two."""
+    pbns = [r.pbn for r in _build(tmp_path / "p", defs).rows()][:50]
+    inner = FakeSolver()
+    seen = []
+
+    def solver(part):
+        seen.append(len(part))
+        if len(seen) == 3:
+            raise Crash
+        return inner(part)
+
+    cache = PL.DDCache.open(tmp_path / "dd", version="test")
+    with pytest.raises(Crash):
+        cache.ensure(pbns, solver, chunk=10)
+    again = PL.DDCache.open(tmp_path / "dd", version="test")
+    kept = [p for p in pbns if again.get(p) is not None]
+    assert kept == pbns[:20] and again.torn == 0
+    resumed = FakeSolver()
+    again.ensure(pbns, resumed, chunk=10)
+    assert resumed.calls == 30                       # only the unsolved deals

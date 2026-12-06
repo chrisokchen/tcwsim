@@ -240,16 +240,29 @@ def example(res: VarResult, cand: str, layer: str, style: str) -> str:
     t = {(x.arm, x.vul): x for x in res.tables
          if x.board_id == p.board_id and x.layer == layer and x.style == style}
     out = [f"牌號 {p.board_id}（指紋 {p.fingerprint}），平均 {p.d_mean:+.2f} IMP", "",
-           "| 身價 | 基準叫序 | 合約 | 分 | 候選叫序 | 合約 | 分 | IMP |",
-           "| --- | --- | --- | ---: | --- | --- | ---: | ---: |"]
+           "| 身價 | 基準合約 | 分 | 候選合約 | 分 | IMP |",
+           "| --- | --- | ---: | --- | ---: | ---: |"]
     for cell in p.cells:
         a, b = t.get(("base", cell.vul)), t.get((cand, cell.vul))
         if a is None or b is None:
             continue
-        out.append(f"| {cell.vul} | {' '.join(a.calls)} | {a.contract or '流局'} {a.declarer} | "
-                   f"{a.ns_score} | {' '.join(b.calls)} | {b.contract or '流局'} {b.declarer} | "
-                   f"{b.ns_score} | {cell.d:+d} |")
+        out.append(f"| {cell.vul} | {a.contract or '流局'} {a.declarer} | {a.ns_score} | "
+                   f"{b.contract or '流局'} {b.declarer} | {b.ns_score} | {cell.d:+d} |")
+    big = max((c for c in p.cells if c.d is not None), key=lambda c: abs(c.d))
+    for arm, name in (("base", "基準"), (cand, f"候選 {cand}")):
+        x = t.get((arm, big.vul))
+        if x is not None:
+            out += ["", f"{name}叫序（身價 {big.vul}）：", "", *_auction_table(x.calls)]
     return "\n".join(out)
+
+
+def _auction_table(calls: list[str]) -> list[str]:
+    """次序｜北｜東｜南｜西, dealer North, "=" for the final passes."""
+    from tcwsim.bidding.auction import Auction
+
+    a = Auction(dealer="N")
+    a.calls = list(calls)
+    return a.table()
 
 
 def report(res: VarResult, cands: list[str], layers: list[str], styles: list[str],

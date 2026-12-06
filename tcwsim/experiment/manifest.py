@@ -113,7 +113,7 @@ class Lock:
             sealed = json.loads(self.seal_file.read_text(encoding="utf-8"))
             old = Spec(spec.path, "", sealed["spec"])
             for f in _diff_fields(old.data, spec.data):
-                if f not in changed:
+                if f not in changed and f not in REPORT_ONLY:
                     changed.append(f)
             for name, h in (inputs or {}).items():
                 if sealed["inputs"].get(name) not in (None, h):
@@ -124,6 +124,10 @@ class Lock:
     def _write(path: Path, obj: Any) -> None:
         path.write_text(json.dumps(obj, ensure_ascii=False, indent=1, default=str),
                         encoding="utf-8", newline="\n")
+
+
+# report text that may change even after sealing (it does not touch any number)
+REPORT_ONLY = ("pending",)
 
 
 def _diff_fields(a: Any, b: Any, prefix: str = "") -> list[str]:

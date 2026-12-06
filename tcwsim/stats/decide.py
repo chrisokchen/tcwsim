@@ -1,4 +1,4 @@
-"""Decision wording, rule v1 (PRD §9.3, plan R1-2).
+"""Decision wording, rules v1 and v2 (PRD §9.3, plan R1-2).
 
 The report first gives four columns, then one sentence:
   direction  which arm the interval points to (or none)
@@ -9,6 +9,13 @@ The report first gives four columns, then one sentence:
 The sentence only applies to the pre-registered primary question. Breakdowns are
 leads to check on another batch (§9.6). An endpoint exactly at +/-delta counts as
 reaching it.
+
+Holdout: given per opponent style, every style is checked against the main sample;
+one style clearly reversed makes the main conclusion fail.
+
+Rule v2 (2026-12-05, review C1) = v1, plus: when the bounds of the unscored boards
+include the opposite direction for some style, the sentence starts with
+「全體方向待定」 and v1's sentence follows as "only the scored boards".
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ from dataclasses import dataclass, field
 from tcwsim.stats.freq_ci import Interval
 
 RULE_VERSION = "v1"
+RULES = ("v1", "v2")
 
 SUPPORT_CAND = "支持採用候選（限於本設定）"
 LEAN_CAND = "偏向候選，但採用理由對〈{}〉敏感"
@@ -30,6 +38,7 @@ UNDETERMINED = "目前無法判定方向，精度不足"
 UNSTABLE = "方向不穩定，維持現行"
 HOLDOUT_FAIL = "主樣本的結論不成立"
 HOLDOUT_WEAK = "保留批次未確認，但也未否定"
+DIR_PENDING = "全體方向待定"
 
 
 def classify(x: Interval, delta: float) -> str:
@@ -61,9 +70,16 @@ class Decision:
 
 def decide(styles: Mapping[str, Interval], delta: float, target_half: float | None = None,
            sensitivity: Mapping[str, Mapping[str, Interval]] | None = None,
-           holdout: Interval | None = None) -> Decision:
+           holdout: Interval | Mapping[str, Interval] | None = None,
+           missing: Mapping[str, tuple[float, float]] | None = None,
+           rule: str = RULE_VERSION) -> Decision:
     """``styles``: primary layer, one interval per opponent style (per 24 boards).
-    ``sensitivity``: name -> style -> interval for each sensitivity version."""
+    ``sensitivity``: name -> style -> interval for each sensitivity version.
+    ``holdout``: one interval, or one per style (each style is checked).
+    ``missing``: style -> (lo, hi) bounds of the mean over all boards, unscored
+    cells at their extremes (rule v2 only)."""
+    if rule not in RULES:
+        raise ValueError(f"判讀規則 {rule!r} 不存在（可用：{'、'.join(RULES)}）")
     cls = {k: classify(v, delta) for k, v in styles.items()}
     signs = {_sign(c) for c in cls.values()}
     notes: list[str] = []
@@ -120,14 +136,31 @@ def decide(styles: Mapping[str, Interval], delta: float, target_half: float | No
     size = ("達到門檻" if all(abs(e) >= delta for e in ests)
             else "都在門檻內" if all(abs(e) < delta for e in ests) else "部分達到")
 
+    main = 1 if sentence in (SUPPORT_CAND, CAND_SMALL) or sentence.startswith("偏向候選")         else -1 if sentence in (SUPPORT_BASE, BASE_SMALL) else 0
     if holdout is not None:
-        main = 1 if sentence in (SUPPORT_CAND, CAND_SMALL) or sentence.startswith("偏向候選") \
-            else -1 if sentence in (SUPPORT_BASE, BASE_SMALL) else 0
-        h = 1 if holdout.lo > 0 else -1 if holdout.hi < 0 else 0
-        if main and h == -main:
+        hold = holdout if isinstance(holdout, Mapping) else {"": holdout}
+
+        def h_sign(x: Interval) -> int:
+            return 1 if x.lo > 0 else -1 if x.hi < 0 else 0
+        rev = [k for k, x in hold.items() if main and h_sign(x) == -main]
+        weak = [k for k, x in hold.items()
+                if main and h_sign(x) == 0 and (x.est > 0) != (main > 0)]
+        named = isinstance(holdout, Mapping)
+        if rev:
             notes.append(sentence)
             sentence = HOLDOUT_FAIL
-            stability = "保留批次明顯反向"
-        elif main and h == 0 and (holdout.est > 0) != (main > 0):
-            notes.append(HOLDOUT_WEAK)
-    return Decision(RULE_VERSION, cls, direction, size, precision, stability, sentence, notes)
+            stability = "保留批次明顯反向" + ("：" + "、".join(rev) if named else "")
+        elif weak:
+            notes.append(HOLDOUT_WEAK + ("：" + "、".join(weak) if named else ""))
+        if named and main and not rev:
+            short = [k for k, x in hold.items() if abs(x.est) < delta]
+            if short:
+                notes.append("保留批次的點估計低於門檻：" + "、".join(short))
+    if rule == "v2" and missing and main:
+        flip = [k for k, (lo, hi) in missing.items() if (main > 0 and lo < 0) or
+                (main < 0 and hi > 0)]
+        if flip:
+            sentence = (f"{DIR_PENDING}：未完整評分的牌可能翻轉方向（{'、'.join(flip)}）；"
+                        f"只看已評分的牌：{sentence}")
+            stability = "缺失可能翻轉：" + "、".join(flip)
+    return Decision(rule, cls, direction, size, precision, stability, sentence, notes)

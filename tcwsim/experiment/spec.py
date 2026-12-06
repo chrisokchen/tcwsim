@@ -64,13 +64,14 @@ SCHEMA_COMMON: dict[str, Any] = {
         "pilot_boards": (INT, True, None),
         "main_boards": (INT, False, None),
         "holdout_boards": (INT, False, None),
-        "decision_rule": (STR, True, ("v1",)),
+        "decision_rule": (STR, True, ("v1", "v2")),
     }, True, None),
     "seeds": ({
         "freq": (INT, False, None), "pilot": (INT, True, None),
         "main": (INT, True, None), "holdout": (INT, True, None),
     }, True, None),
     "breakdown": (LIST, False, None),
+    "pending": (LIST, False, None),       # open decisions, listed in report section 11
     "review": ({"boards": (INT, True, None), "rule": (STR, False, None)}, False, None),
     "engine": ({"mode": (STR, False, ("strict", "legacy")),
                 "opponents": (STR, False, None)}, False, None),
@@ -111,7 +112,7 @@ CANDIDATE = {
     "bins": (LIST, False, None),
 }
 # fields that may change between pilot and main run (plan R1-3, stage 2)
-ADJUSTABLE_AFTER_PILOT = ("standards.main_boards", "standards.holdout_boards")
+ADJUSTABLE_AFTER_PILOT = ("standards.main_boards", "standards.holdout_boards", "pending")
 # fields fixed at registration, before the pilot (stage 1)
 REGISTERED = ("name", "kind", "question", "positive", "standards.primary",
               "standards.min_effect_per24", "standards.min_effect_per_occurrence",

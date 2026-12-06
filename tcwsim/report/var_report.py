@@ -38,6 +38,7 @@ class Header:
     seeds: dict[str, int] = field(default_factory=dict)
     command: str = ""
     status: str = "內部試算"
+    hypothesis: str = ""
 
 
 @dataclass
@@ -45,6 +46,10 @@ class Standards:
     primary: str
     delta: float                          # smallest effect worth changing (per 24)
     target_half: float | None = None
+    rule: str = D.RULE_VERSION            # decision rule (v1, v2)
+
+
+BREAKDOWN_KEYS = ("M", "resp", "vul")
 
 
 def _styles(res: VarResult, layer: str) -> list[str]:
@@ -72,6 +77,7 @@ def _auction(calls: list[str]) -> list[str]:
 # ------------------------------------------------------------------ sections
 def conclusion(res: VarResult, cand: str, st: Standards, sensitivity=None, holdout=None
                ) -> D.Decision:
+    """``res`` is the main sample; ``holdout`` another batch, checked style by style."""
     styles = {s: res.per24(cand, st.primary, s) for s in _styles(res, st.primary)}
     styles = {k: v for k, v in styles.items() if v is not None}
     sens = None
@@ -80,14 +86,37 @@ def conclusion(res: VarResult, cand: str, st: Standards, sensitivity=None, holdo
                 for name, r in sensitivity.items()}
     hold = None
     if holdout is not None:
-        ivs = [holdout.per24(cand, st.primary, s) for s in _styles(holdout, st.primary)]
-        hold = ivs[0] if ivs else None
-    return D.decide(styles, st.delta, st.target_half, sens, hold)
+        hold = {s: holdout.per24(cand, st.primary, s) for s in _styles(holdout, st.primary)}
+        hold = {k: v for k, v in hold.items() if v is not None} or None
+    missing = {}
+    for s in styles:
+        ps = _pairs(res, cand, st.primary, s)
+        if ps:
+            m = missing_summary(ps)
+            if m.complete < m.total:
+                missing[s] = (m.lo, m.hi)
+    return D.decide(styles, st.delta, st.target_half, sens, hold, missing or None, st.rule)
+
+
+def holdout_table(main: VarResult, holdout: VarResult, cand: str, st: Standards) -> list[str]:
+    """Main sample against the holdout batch, one row per opponent style."""
+    rows = [f"| 風格 | 主跑 | 保留批次 | 方向一致 | 保留批次達門檻（{st.delta}） |",
+            "| --- | --- | --- | --- | --- |"]
+    for s in _styles(main, st.primary):
+        a, b = main.per24(cand, st.primary, s), holdout.per24(cand, st.primary, s)
+        if a is None or b is None:
+            continue
+        same = "是" if (a.est > 0) == (b.est > 0) else "**否**"
+        reach = ("是（整個區間）" if (b.lo >= st.delta if b.est > 0 else b.hi <= -st.delta)
+                 else "點估計達到" if abs(b.est) >= st.delta else "**否**")
+        rows.append(f"| {s} | {a.est:+.4f}（{a.lo:+.4f}～{a.hi:+.4f}） | "
+                    f"{b.est:+.4f}（{b.lo:+.4f}～{b.hi:+.4f}） | {same} | {reach} |")
+    return rows
 
 
 def small_note(d: D.Decision, delta: float) -> list[str]:
     """C1 (2026-12-05): 「略好」 rests on a point estimate below the threshold."""
-    if d.sentence not in (D.CAND_SMALL, D.BASE_SMALL):
+    if not d.sentence.endswith((D.CAND_SMALL, D.BASE_SMALL)):
         return []
     return [(f"  - 「略好」只看點估計：點估計低於值得改的門檻（每 24 副 {delta}），"
              "區間可能跨過 0，不代表方向已經確定")]
@@ -181,14 +210,30 @@ def preset_impact(res: VarResult, cand: str, layer: str, style: str) -> list[str
 
 
 def breakdown(res: VarResult, cand: str, layer: str, style: str, key: str) -> list[str]:
+    """Boards grouped by a tag (``M``, ``resp``) or by vulnerability (``vul``: each
+    row as if every board were played at that vulnerability)."""
+    if key not in BREAKDOWN_KEYS:
+        raise ValueError(f"細分不支援 {key!r}（可用：{'、'.join(BREAKDOWN_KEYS)}）")
     groups: dict[str, list[float]] = {}
     for p in _pairs(res, cand, layer, style):
-        if p.complete:
+        if not p.complete:
+            continue
+        if key == "vul":
+            for c in p.cells:
+                groups.setdefault(c.vul, []).append(c.d)
+        else:
             groups.setdefault(str(p.tags.get(key, "?")), []).append(p.d_mean)
+    order = list(R.VULS) if key == "vul" else sorted(groups)
     rows = [f"| {key} | 副數 | 平均 | 每 24 副 |", "| --- | ---: | ---: | ---: |"]
-    for g, v in sorted(groups.items()):
+    for g in order:
+        v = groups.get(g)
+        if not v:
+            continue
         p24 = f"{24 * sum(v) / res.n_natural:+.3f}" if res.n_natural else "—"
         rows.append(f"| {g} | {len(v):,} | {sum(v) / len(v):+.3f} | {p24} |")
+    if key == "vul":
+        rows.append("")
+        rows.append("（每列換算成「全部牌都是這個身價」；四列平均等於主表）")
     return rows
 
 
@@ -273,22 +318,40 @@ def render(res: VarResult, cands: list[str], layers: list[str], header: Header,
            st: Standards, *, sensitivity: dict[str, VarResult] | None = None,
            holdout: VarResult | None = None, validation: list[str] = (),
            limits: list[str] = (), decisions: list[str] = (), folder: str = "結果資料夾",
-           breakdown_keys: tuple[str, ...] = ("M", "resp")) -> tuple[str, str]:
-    """(report markdown, PBN text of the examples)."""
+           breakdown_keys: tuple[str, ...] = ("M", "resp"),
+           main: VarResult | None = None) -> tuple[str, str]:
+    """(report markdown, PBN text of the examples).
+
+    ``holdout``: a holdout batch for the conclusion of ``res`` (the main sample).
+    ``main``: ``res`` is itself the holdout batch; the conclusion is the main sample's,
+    checked against ``res`` style by style, with a comparison table."""
     from tcwsim.experiment.run_var import main_table
 
+    for k in breakdown_keys:
+        if k not in BREAKDOWN_KEYS:
+            raise ValueError(f"細分不支援 {k!r}（可用：{'、'.join(BREAKDOWN_KEYS)}）")
     out: list[str] = [f"# {header.title}", ""]
     out += ["## 1. 結論", ""]
+    if main is not None:
+        out += ["結論以主跑為準，逐風格對照這個保留批次。", ""]
     decisions_made = {}
     for c in cands:
-        d = conclusion(res, c, st, sensitivity, holdout)
+        d = (conclusion(main, c, st, sensitivity, res) if main is not None
+             else conclusion(res, c, st, sensitivity, holdout))
         decisions_made[c] = d
         out.append(f"- **{c}**：{d.sentence}（方向 {d.direction}；大小 {d.size}；精度 {d.precision}；"
-                   f"穩定性 {d.stability}；判讀規則 {D.RULE_VERSION}）")
+                   f"穩定性 {d.stability}；判讀規則 {d.rule}）")
+        out += [f"  - {n}" for n in d.notes]
         out += small_note(d, st.delta)
-        out += missing_lines(res, c, st.primary)
+        out += missing_lines(main if main is not None else res, c, st.primary)
+    pair = (main, res) if main is not None else (res, holdout) if holdout is not None else None
+    if pair:
+        for c in cands:
+            out += ["", f"主跑與保留批次（{c}／{st.primary}，每 24 副）：", "",
+                    *holdout_table(pair[0], pair[1], c, st)]
     out += ["", "## 2. 抬頭", "",
             f"- 問題：{header.question}",
+            *([f"- 假設（事前寫下）：{header.hypothesis}"] if header.hypothesis else []),
             "- 版本：" + "、".join(f"{k} `{v[:12]}`" for k, v in header.definitions.items()),
             f"- 對手規則：{header.opponents}（{header.opponents_status}）",
             f"- 計分：{header.scoring}",
@@ -319,10 +382,10 @@ def render(res: VarResult, cands: list[str], layers: list[str], header: Header,
             out += [f"{c}／{st.primary}／{s}：", "", *preset_impact(res, c, st.primary, s), ""]
     out += ["## 6. 細分", ""]
     for c in cands:
-        s = _styles(res, st.primary)[0]
-        for key in breakdown_keys:
-            out += [f"{c}／{st.primary}／{s}，依 {key}：", "",
-                    *breakdown(res, c, st.primary, s, key), ""]
+        for s in _styles(res, st.primary):
+            for key in breakdown_keys:
+                out += [f"{c}／{st.primary}／{s}，依 {key}：", "",
+                        *breakdown(res, c, st.primary, s, key), ""]
     out += ["## 7. 非 IMP 數字", ""]
     for c in cands:
         s = _styles(res, st.primary)[0]
