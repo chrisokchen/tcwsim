@@ -1,3 +1,4 @@
 # Reviewed synthetic test files that may be committed (plan R1-13).
 # One path per line. Add a file only after checking it holds no real system content.
 tests/fixtures/toy.bbdsl.yaml
+tests/fixtures/toy-seats.bbdsl.yaml

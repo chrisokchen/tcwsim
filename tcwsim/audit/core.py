@@ -56,7 +56,12 @@ def _install_pattern_cache() -> None:
     cache: dict[int, Any] = {}
 
     def cached(p: Any) -> Any:
-        return cache.setdefault(id(p), orig(p))
+        # not cache.setdefault(id(p), orig(p)): that evaluates orig(p) every time
+        # (until 12/06 the cache never saved anything)
+        key = id(p)
+        if key not in cache:
+            cache[key] = orig(p)
+        return cache[key]
 
     cached._tcwsim_cached = True  # type: ignore[attr-defined]
     _hg._shape_patterns_from_catalog = cached

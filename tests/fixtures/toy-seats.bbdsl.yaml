@@ -1,0 +1,85 @@
+# A tiny natural system for the R2 engine tests (not a real partnership system).
+# Planted on purpose:
+#   - 1S may be opened light (10+) in third seat               (seat override, meaning)
+#   - after 1S in third or fourth seat, the passed responder
+#     uses 2C with a limit raise                                (passed-hand actions)
+#   - 2D is opened with five cards when only they are vulnerable (vulnerability override)
+#   - 1S-2H is forcing for one round with no continuation       (fallback)
+#   - 1S-3S has a suit-quality condition bbDsl does not check   (unsupported)
+bbdsl: "0.3"
+system:
+  name: {zh-TW: 玩具座位制度}
+contexts:
+  passed_responder:
+    seat: [3rd, 4th]
+    precondition: 答叫者先前已 Pass
+openings:
+  - bid: 1S
+    priority: 10
+    meaning:
+      description: {zh-TW: 五張 ♠}
+      hand: {hcp: {min: 12, max: 21}, spades: {min: 5}}
+    context_overrides:
+      - context: {seat: 3rd}
+        meaning:
+          description: {zh-TW: 第三家可輕開}
+          hand: {hcp: {min: 10}}
+      - context: {seat: [3rd, 4th], precondition: passed_responder}
+        actions:
+          - bid: 2C
+            priority: 5
+            meaning:
+              description: {zh-TW: 已 Pass 者的限制加叫}
+              hand: {hcp: {min: 10, max: 11}, spades: {min: 3}}
+              forcing: one_round
+            continuations:
+              - bid: 2S
+                priority: 10
+                meaning:
+                  description: {zh-TW: 低限，停在 2♠}
+                  hand: {hcp: {max: 13}}
+                  forcing: signoff
+              - bid: 4S
+                priority: 20
+                meaning:
+                  description: {zh-TW: 要打}
+                  forcing: signoff
+    responses:
+      - bid: 3S
+        priority: 10
+        meaning:
+          description: {zh-TW: 四張支持，邀局}
+          hand: {hcp: {min: 10, max: 12}, spades: {min: 4}, suit_quality: {spades: {top3_honors: {min: 1}}}}
+      - bid: 2H
+        priority: 20
+        meaning:
+          description: {zh-TW: 五張 ♥，迫叫一輪}
+          hand: {hcp: {min: 10}, hearts: {min: 5}}
+          forcing: one_round
+      - bid: 2S
+        priority: 30
+        meaning:
+          description: {zh-TW: 三張以上支持}
+          hand: {hcp: {min: 6, max: 10}, spades: {min: 3}}
+        continuations:
+          - bid: 4S
+            priority: 10
+            meaning:
+              description: {zh-TW: 要打}
+              hand: {hcp: {min: 17}}
+              forcing: signoff
+      - bid: 1NT
+        priority: 40
+        meaning:
+          description: {zh-TW: 其他}
+          hand: {hcp: {min: 6, max: 12}}
+  - bid: 2D
+    priority: 20
+    meaning:
+      description: {zh-TW: 六張 ♦ 弱二}
+      hand: {hcp: {min: 6, max: 10}, diamonds: {min: 6, max: 6}}
+    context_overrides:
+      - context: {vulnerability: them}
+        meaning:
+          description: {zh-TW: 無對有，五張也開}
+          hand: {diamonds: {min: 5}}

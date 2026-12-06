@@ -134,6 +134,21 @@ uv run tcwsim convert <放 mpAll .xls 的資料夾> data
 `tests/private/` 裡是公開的測試骨架：制度檔名、邊界牌、預期叫序與研究規則都放在私有案例包
 `<私有資料夾>/fixtures/cases.json`，沒有這個檔時整組略過。
 
+## 通用無干擾引擎（R2，進行中）
+
+| 模組 | 內容 | 位置 |
+| --- | --- | --- |
+| 無干擾拍賣 | 任一家發牌、任一身價；一方照定義檔叫、另一方全程 Pass；座位、已 Pass、身價的覆寫由 bbDsl 套用；共用收尾 v1；嚴格模式列不可評分 | `tcwsim/engine/uninterfered.py` |
+| 和 bbDsl 比對 | 逐叫比對、收尾使用率、無法執行的項目、速度 | `tools/compare_bbdsl.py` |
+
+需要 bbDsl 含 `choose_bid`、`bbdsl/core/contexts.py` 的版本（B1、B2、B4），以及開叫規則的座位、身價變數
+（`seat`、`vul_us`、`vul_them`、`top4(花色)`，D2）。定義檔要把第三、四家與身價開叫寫進 `selection_rules`，
+否則這些牌在嚴格模式列「不可評分」。
+
+```bash
+.venv/Scripts/python tools/compare_bbdsl.py <定義檔.yaml> -n 10000 --out compare.md
+```
+
 ## 資料格式備忘
 
 Hands 工作表的版面、花色字型代碼與編碼問題，見 `tcwsim/io/xls_hands.py` 開頭的說明。
