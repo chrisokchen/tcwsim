@@ -3,6 +3,8 @@
     tcwsim convert <src_dir> <out_dir>   # .xls Hands sheets -> PBN / LIN + DDS cross-check
     tcwsim audit <definition.yaml>       # system health check (needs bbDsl)
     tcwsim audit <definition.yaml> --show SEED
+    tcwsim match OUT_DIR NAME=PATH NAME=PATH ... -n N   # whole systems, format A (R3-3)
+    tcwsim match OUT_DIR --report OUT.md | --show BOARD
 """
 
 from __future__ import annotations
@@ -171,6 +173,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--engine", default="bbdsl", choices=["bbdsl", "general"],
                    help="bbdsl: bbDsl simulator, one dealer; general: tcwsim engine, "
                         "dealer and vulnerability rotate (AUD-10)")
+    p = sub.add_parser("match", help="whole-system comparison, uninterfered (format A)")
+    p.add_argument("out", type=Path, help="folder of the run (shards, run.json)")
+    p.add_argument("systems", nargs="*", help="NAME=PATH, two or more; omit to use the run")
+    p.add_argument("-n", type=int, default=2000, help="boards (default 2000)")
+    p.add_argument("--seed", type=int, default=20261206)
+    p.add_argument("--shard", type=int, default=2000, help="boards per shard file")
+    p.add_argument("--dd-cache", type=Path, help="double-dummy cache folder")
+    p.add_argument("--report", type=Path, help="write the report (.md) after playing")
+    p.add_argument("--show", type=int, metavar="BOARD", help="one board, every system")
     p = sub.add_parser("audit-diff", help="compare the health check of two definitions")
     p.add_argument("old", type=Path)
     p.add_argument("new", type=Path)
@@ -233,9 +244,47 @@ def main(argv: list[str] | None = None) -> int:
         return audit(args)
     if args.cmd == "audit-diff":
         return audit_diff(args)
+    if args.cmd == "match":
+        return match(args)
     if args.cmd == "variants":
         return variants(args)
     return 2
+
+
+def match(args: argparse.Namespace) -> int:
+    import json
+
+    from tcwsim.match import report as MR
+    from tcwsim.match import systems as MS
+
+    if args.show is not None or (args.report and not args.systems):
+        meta, boards = MS.load(args.out)
+        if args.show is not None:
+            print(MR.show(meta, boards[args.show]))
+            return 0
+    else:
+        if args.systems:
+            systems = dict(s.split("=", 1) for s in args.systems)
+        else:
+            systems = json.loads((args.out / "run.json").read_text(encoding="utf-8"))["paths"]
+        spec = MS.MatchSpec(systems, args.n, args.seed, args.shard)
+        t0 = time.time()
+
+        def tick(k: int, done: int) -> None:
+            print(f"  分片 {k}：{done:,}／{args.n:,} 副（{time.time() - t0:.0f} 秒）", flush=True)
+        try:
+            MS.run(spec, args.out, args.dd_cache, progress=tick)
+        except MS.FingerprintMismatch as e:
+            print(f"錯誤：{e}", file=sys.stderr)
+            return 1
+        meta, boards = MS.load(args.out)
+    if args.report:
+        text = MR.build(meta, boards, args.out)
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(text, encoding="utf-8")
+        print(text.split("## 抬頭")[0])
+        print(f"報告：{args.report}")
+    return 0
 
 
 def audit_diff(args: argparse.Namespace) -> int:
