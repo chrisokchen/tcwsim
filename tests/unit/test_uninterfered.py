@@ -118,6 +118,31 @@ def test_context_from_the_calls():
     assert c.opponent_calls == ("Pass", "Pass", "Pass")
 
 
+def test_context_names_the_call_just_before():
+    a = Auction(dealer="N")
+    for c in ("1C", "X"):
+        a.add(c)
+    c = context(a, "NS", "none")                     # 南家：東家加倍了北家的 1♣
+    assert (c.rho_call, c.rho_over) == ("X", "1C")
+    a = Auction(dealer="N")
+    for c in ("1C", "1D"):
+        a.add(c)
+    assert (context(a, "NS", "none").rho_call, context(a, "NS", "none").rho_over) == ("1D", "1C")
+    assert context(Auction(dealer="N"), "NS", "none").rho_call is None
+
+
+def test_injected_interference_where_the_definition_is_silent(toy):
+    h = deal(S="AQ985.K32.KQ2.32", N="K32.QJ43.A54.654")
+    t = bid_table(h, toy, dealer="S", inject={1: "X"})    # 1♠ 被加倍；toy 沒寫 cases
+    assert calls(t) == "1S X" and t.state == R.UNSCORABLE and t.reason == R.UNSUPPORTED
+    assert t.trace[1].layer == "forced" and t.trace[1].rule_id == "inject"
+    assert t.skipped == ["1S/2S:parent/cases"]
+    legacy = bid_table(h, toy, dealer="S", inject={1: "X"}, mode="legacy")
+    assert calls(legacy).startswith("1S X 2S")             # 舊模式照叫，只記旗標
+    with pytest.raises(ValueError):
+        bid_table(h, toy, dealer="S", inject={1: "XX"})    # 不合法的注入
+
+
 @pytest.mark.parametrize("pbn, want", [
     ("AQ985.K32.KQ2.32", "2N"),      # 5332 → NT
     ("AQ9852.K32.K2.32", "2S"),      # 長套
@@ -187,3 +212,39 @@ def test_each_call_replays_from_what_the_bidder_can_see(toy):
             if x.seat in "NS" and x.call != "P":
                 path.append(to_bb(x.call))
     assert checked > 100
+
+
+# ------------------------------------------------- 公開的 TCW（AT-02，R2-3）
+def _tcw():
+    import bbdsl
+    f = Path(bbdsl.__file__).resolve().parents[1] / "systems" / "tcw-v1.3.bbdsl.yaml"
+    if not f.exists():
+        pytest.skip("bbDsl repo 的 systems/ 不在（不是可編輯安裝）")
+    return DefinitionBidder.load(f)
+
+
+def _tcw_deal():
+    pbn = {"N": "K32.A32.Q32.AJ32", "E": "AT9.JT9.AJT9.KT9",       # 北 14 點
+           "S": "Q54.KQ54.K54.J54", "W": "J876.876.876.876"}       # 南 11 點
+    return {k: Hand.from_pbn(v) for k, v in pbn.items()}
+
+
+def test_tcw_answers_a_double_of_one_club():
+    """AT-02：同一副牌，1♣ 被加倍時南家改叫 XX（1♣ 節點的 cases），沒加倍時照常答叫。"""
+    b = _tcw()
+    plain = bid_table(_tcw_deal(), b, dealer="N")
+    assert plain.calls[:3] == ["1C", "P", "1H"] and plain.state == R.DONE
+    t = bid_table(_tcw_deal(), b, dealer="N", inject={1: "X"})
+    assert t.calls[:3] == ["1C", "X", "XX"]
+    assert (t.trace[2].layer, t.trace[2].rule_id) == ("node", "1C/XX")
+    assert not [s for s in t.skipped if s.startswith("1C/XX:")]
+
+
+def test_tcw_overcalls_use_the_cases_and_stop_where_none_is_written():
+    b = _tcw()
+    t = bid_table(_tcw_deal(), b, dealer="N", inject={1: "1D"})     # 單純插叫
+    assert t.calls[:3] == ["1C", "1D", "1H"] and t.trace[2].layer == "node"
+    assert t.state == R.UNSCORABLE and t.skipped == ["1C/1H/1NT:parent/cases"]
+    t = bid_table(_tcw_deal(), b, dealer="N", inject={1: "2D"})     # 跳叫：1♣ 沒寫
+    assert t.calls == ["1C", "2D"] and t.state == R.UNSCORABLE
+    assert t.skipped == ["1C/1H:parent/cases"]

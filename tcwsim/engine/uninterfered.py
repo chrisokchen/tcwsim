@@ -75,12 +75,16 @@ def context(a: Auction, side: str, vul: str) -> BiddingContext:
     calls = a.calls
     first = next((i for i, c in enumerate(calls) if c != "P" and a.seat_of(i) in side), None)
     at = len(calls) if first is None else first
+    bb = ["Pass" if c == "P" else to_bb(c) if c[0].isdigit() else c for c in calls]
+    rho = bb[-1] if calls and a.seat_of(len(calls) - 1) not in side else None
+    over = next((c for c in reversed(bb[:-1]) if c[0].isdigit()), None) if rho else None
     return BiddingContext(
         opening_seat=min(at, 3) + 1,
         vulnerability=_REL[(vul, side)],
         responder_passed=at >= 2,
-        opponent_calls=tuple("Pass" if c == "P" else c
-                             for i, c in enumerate(calls) if a.seat_of(i) not in side),
+        opponent_calls=tuple(c for i, c in enumerate(bb) if a.seat_of(i) not in side),
+        rho_call=rho,
+        rho_over=over,
     )
 
 
@@ -147,7 +151,11 @@ def update_force(force: Force | None, seat: str, call: str, forcing: str,
 # ------------------------------------------------------------------ one table
 def bid_table(hands: dict[str, Hand], bidder: DefinitionBidder, dealer: str = "N",
               vul: str = "none", side: str = "NS", *, mode: str = "strict",
-              use_fallback: bool = True) -> Table:
+              use_fallback: bool = True, inject: dict[int, str] | None = None) -> Table:
+    """One table. ``inject`` forces opponent calls by position (0 = dealer's call),
+    e.g. ``{1: "X"}`` with North dealing: East doubles North's opening (R2-3,
+    AT-02). After an injected action bbDsl answers from the node's opponent
+    cases; what it cannot decide is reported, as everywhere."""
     if mode not in ("legacy", "strict"):
         raise ValueError(mode)
     if side not in ("NS", "EW"):
@@ -166,6 +174,14 @@ def bid_table(hands: dict[str, Hand], bidder: DefinitionBidder, dealer: str = "N
             break
         seat = a.next_seat
         if seat not in side:
+            forced = (inject or {}).get(len(a.calls))
+            if forced is not None:
+                if not a.legal(forced, seat):
+                    raise ValueError(f"injected call {forced} at {len(a.calls)} is illegal")
+                trace.append(R.CallTrace(seat=seat, call=forced, intent=forced, layer="forced",
+                                         rule_id="inject"))
+                a.add(forced)
+                continue
             trace.append(R.CallTrace(seat=seat, call="P", intent="P", layer="opponent",
                                      rule_id="uninterfered"))
             a.add("P")
