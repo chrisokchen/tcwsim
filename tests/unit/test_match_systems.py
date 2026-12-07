@@ -125,3 +125,35 @@ def test_conclusion_says_direction_open_when_missing_could_flip_it():
     s = MR.conclusion(1.0, 0.5, 1.5, "A", "B", bounds=(-3.0, 4.0))
     assert s.startswith("全體方向待定") and "B 比 A 好" in s
     assert MR.conclusion(1.0, 0.5, 1.5, "A", "B", bounds=(0.2, 4.0)).startswith("B 比 A 好")
+
+
+def test_stop_rule_when_the_edge_comes_from_working_defaults(tmp_path):
+    # B gains only on boards where its table used a working default (【預】) and loses
+    # a little elsewhere: overall B looks better, without the defaults A is better
+    meta, boards = play(tmp_path, {"A": TOY, "B": TOY}, n=80)
+    boards = [bd for bd in boards if bd["t"]["A"]["score"] is not None]
+    for bd in boards:
+        tb = bd["t"]["B"]
+        if bd["i"] % 2 == 0:
+            tb["score"] += 600
+            tb["status"] = ["預"] * len(tb["status"])
+        else:
+            tb["score"] -= 50
+            tb["status"] = [""] * len(tb["status"])
+        bd["t"]["A"]["status"] = [""] * len(bd["t"]["A"]["status"])
+    text = MR.build(meta, boards, tmp_path / "run")
+    concl = text.split("## 抬頭")[0]
+    assert "B 比 A 好" in concl and "**停損**" in concl and "A 比 B 好" in concl
+    assert "停損觸發" in concl and "### A 對 B（停損）" in text
+    assert "（停損：不判讀" in text
+
+
+def test_no_stop_when_the_direction_holds(tmp_path):
+    meta, boards = play(tmp_path, {"A": TOY, "B": TOY}, n=80)
+    boards = [bd for bd in boards if bd["t"]["A"]["score"] is not None]
+    for bd in boards:
+        bd["t"]["B"]["score"] += 50
+        for k in "AB":
+            bd["t"][k]["status"] = [""] * len(bd["t"][k]["status"])
+    concl = MR.build(meta, boards, tmp_path / "run").split("## 抬頭")[0]
+    assert "方向相同" in concl and "停損" not in concl

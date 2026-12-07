@@ -498,14 +498,20 @@ def static_scan(doc: Any) -> dict[str, Any]:
     unchecked: Counter = Counter()
     overrides = 0
     status: Counter = Counter()
+    dead_invites: list[NodeInfo] = []
     for p, n in nodes:
         info = node_info(n, p)
         status["預" if info.is_default else info.status] += 1
         for f in info.unchecked:
             unchecked[f] += 1
         overrides += len(getattr(n, "context_overrides", None) or [])
+        if info.forcing == "invitational" and not (n.responses or n.continuations):
+            dead_invites.append(info)
     return {
         "nodes": len(nodes),
+        # an invitation with nothing below it: partner can never accept, so the
+        # side always stops there (R3-1; SMP 47, 2/1 75, TCW 5 on 2026-12-06)
+        "dead_invites": dead_invites,
         "paths": {p for p, _ in nodes},
         "unchecked": unchecked,
         "overrides": overrides,

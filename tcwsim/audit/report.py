@@ -169,6 +169,8 @@ def render(s: Summary, doc: Any, gold: list[GoldResult] | None = None, top: int 
     w("| --- | --- | --- |")
     w(f"| 1. 缺口 | {gaps} 副 | 停在迫叫叫品、GF 停在局下、叫品低於前一叫"
       + ("、欠一叫但定義檔沒有叫品" if s.engine == "general" else "") + " |")
+    dead = st["dead_invites"]
+    w(f"| 1b. 邀請沒有續叫 | {len(dead)} 個叫品 | 牌義是邀請，底下沒有任何叫品，同伴永遠無法接受（看 1.1） |")
     w(f"| 2. 衝突或被遮蔽 | {len(shadowed)} 個叫品幾乎叫不到；{len(pairs)} 組重疊待看 | 同一手牌同時符合兩個叫品，前面的先被選（已審 {len(seen)} 組不列） |")
     if labelled:
         w(f"| 3. 工作預設 | {default_share:.1%} 的牌經過【預】 | 條文沒寫、轉寫時補的收尾 |")
@@ -220,6 +222,21 @@ def render(s: Summary, doc: Any, gold: list[GoldResult] | None = None, top: int 
         w("| --- | --- | --- | --- | --- | --- |")
         L.extend(rows)
         w("")
+    w(f"### 1.1 邀請之後沒有任何續叫（{len(dead)} 個叫品）")
+    w("")
+    w("結構檢查，不靠抽樣：牌義標為邀請（`forcing: invitational`），底下卻沒有叫品。")
+    w("同伴不論多強都只能 Pass，叫序一律停在這裡。請寫出接受（和拒絕以外的其他選擇）怎麼叫。")
+    w("")
+    if dead:
+        w("| 叫序 | 這次走到 | status | 意思 |")
+        w("| --- | ---: | --- | --- |")
+        for info in sorted(dead, key=lambda i: (-s.used.get(i.path, 0), i.path))[:top]:
+            w(f"| {seq(info.path)} | {s.used.get(info.path, 0)} | {info.status} | {_cell(info.desc, 50)} |")
+        if len(dead) > top:
+            w(f"| …另 {len(dead) - top} 個 | | | |")
+    else:
+        w("沒有。")
+    w("")
 
     # 2 conflicts
     w("## 2. 衝突或被遮蔽")

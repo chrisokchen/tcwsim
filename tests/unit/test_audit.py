@@ -124,6 +124,37 @@ def test_static_scan(doc):
     assert st["unchecked"]["suit_quality"] == 1
 
 
+INVITE = """
+bbdsl: "0.3"
+system:
+  name: {zh-TW: 邀請}
+openings:
+  - bid: 1NT
+    meaning: {hand: {hcp: {min: 15, max: 17}}}
+    responses:
+      - bid: 2NT
+        meaning: {description: {zh-TW: 邀局}, hand: {hcp: {min: 8, max: 9}}, forcing: invitational}
+      - bid: 3S
+        meaning: {description: {zh-TW: 邀局}, hand: {spades: {min: 6}}, forcing: invitational}
+        continuations:
+          - bid: 4S
+            meaning: {hand: {hcp: {min: 16}}}
+"""
+
+
+def test_invitation_with_nothing_below_is_listed(tmp_path):
+    p = tmp_path / "inv.bbdsl.yaml"
+    p.write_text(INVITE, encoding="utf-8")
+    d = core.load(p)
+    st = core.static_scan(d)
+    assert [i.path for i in st["dead_invites"]] == [("1NT", "2NT")]   # 3♠ can be accepted
+    s = core.Summary(str(p))
+    for seed in range(1, 6):
+        s.add(core.analyse(d, seed))
+    text = report.render(s, d)
+    assert "邀請之後沒有任何續叫（1 個叫品）" in text and "1NT–2NT" in text
+
+
 def test_report_and_reviewed(doc, tmp_path):
     s = core.Summary("t")
     for i in range(1, 4):

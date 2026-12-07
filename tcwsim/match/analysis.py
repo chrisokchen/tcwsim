@@ -127,6 +127,11 @@ def pre(t: dict) -> bool:
     return any("預" in s for s in t["status"])
 
 
+def verdict(lo: float, hi: float) -> str:
+    """Direction of an interval: B better, A better, or undecided."""
+    return "B" if lo > 0 else "A" if hi < 0 else "="
+
+
 def seats_of(dealer: str, n: int) -> str:
     d = SEATS.index(dealer)
     return "".join(SEATS[(d + k) % 4] for k in range(n))
@@ -204,6 +209,8 @@ class SystemStats:
     missed_slam: int
     down: int
     pre: int
+    node_calls: int = 0          # side calls taken from the definition
+    tagged: int = 0              # ... whose node carries a status (R3-1)
 
 
 def system_stats(boards: list[dict[str, Any]], name: str) -> SystemStats:
@@ -220,6 +227,10 @@ def system_stats(boards: list[dict[str, Any]], name: str) -> SystemStats:
             s.down += dn
         s.fallback_tables += t["state"] == "fallback"
         s.pre += pre(t)
+        for code, st in zip(lay, t["status"]):
+            if code == "n":
+                s.node_calls += 1
+                s.tagged += bool(st)
         side = [c for c, seat in zip(t["calls"].split(), seats_of(bd["dealer"], 99))
                 if seat in "NS"]
         k = next((j for j, c in enumerate(side) if c != "P"), None)

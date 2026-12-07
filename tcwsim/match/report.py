@@ -111,12 +111,35 @@ def build(meta: dict[str, Any], boards: list[dict[str, Any]], out_dir: str | Pat
     L += ["## 結論", "", ("內部試算（制度內容尚未經搭檔簽核）。只有下表「每 24 副」是預先指定的問題；"
           "其餘細分都是線索，要另一批牌確認。"), ""]
     main = []
+    rng_stop = np.random.default_rng(seed_rng + 1)    # own stream: other intervals unchanged
+    stopped = []
     for p in pairs:
         v = np.array([r.d for r in p.scored], dtype=float)
         iv = board_bootstrap(v * 24, rng, n_boot=4000)[0]
         main.append((p, v, iv))
         miss = missing_from_values(list(v), n - len(v))
         L.append(f"- {conclusion(iv.est, iv.lo, iv.hi, p.a, p.b, (24 * miss.lo, 24 * miss.hi))}")
+        # stop rule (plan R3): the verdict must survive dropping every board where
+        # either table used a working default (【預】)
+        w = np.array([r.d for r in p.scored if not (r.pre_a or r.pre_b)], dtype=float)
+        if len(w) < MIN_N:
+            stopped.append(p)
+            L.append(f"  - **停損**：兩桌都沒經過【預】的牌只有 {len(w)} 副，無法檢查方向；"
+                     "這組只讀開叫與前兩輪（SYS-03）。")
+            continue
+        iw = board_bootstrap(w * 24, rng_stop, n_boot=4000)[0]
+        same = A.verdict(iv.lo, iv.hi) == A.verdict(iw.lo, iw.hi)
+        tail = f"只看兩桌都沒經過【預】的 {len(w):,} 副：{conclusion(iw.est, iw.lo, iw.hi, p.a, p.b)}"
+        if same:
+            L.append(f"  - {tail}；方向相同。")
+        else:
+            stopped.append(p)
+            L.append(f"  - **停損**：{tail}，判斷不同。這組的每 24 副、強弱表都不判讀，"
+                     "先回制度審查；只讀「漏斗與品質」「第一個分歧」（SYS-03）。")
+    stop_ids = {id(p) for p in stopped}
+    if stopped:
+        L += ["", (f"**停損觸發**（計畫 R3）：{len(stopped)} 組比較拿掉經過【預】的牌後判斷改變。"
+                   "差距主要來自工作預設時，先補條文，只報開叫與前兩輪。")]
     L.append("")
 
     # ---- 2 header
@@ -151,8 +174,9 @@ def build(meta: dict[str, Any], boards: list[dict[str, Any]], out_dir: str | Pat
     # ---- 4 funnel and quality (SYS-03)
     L += ["## 漏斗與品質（每套制度自己）", "",
           ("| 制度 | 可評的桌 | 用到收尾 | 本方有開叫 | 開叫出自定義檔 | 前兩輪用到收尾 "
-           "| 前兩輪在定義檔沒寫處停叫 | 前兩輪條件全部執行 | 漏滿貫 | 合約打不成 | 經過【預】 |"),
-          "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+           "| 前兩輪在定義檔沒寫處停叫 | 前兩輪條件全部執行 | 漏滿貫 | 合約打不成 | 經過【預】 "
+           "| 定義檔叫品有標 status |"),
+          "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for k in names:
         s = stats[k]
         op = max(s.opened, 1)
@@ -160,12 +184,14 @@ def build(meta: dict[str, Any], boards: list[dict[str, Any]], out_dir: str | Pat
                  f"| {_pct(s.opened / s.tables)} | {_pct(s.open_node / op)} "
                  f"| {_pct(s.two_fallback / op)} | {_pct(s.two_silent / op)} | {_pct(s.clean / op)} "
                  f"| {_pct(s.missed_slam / max(s.scorable, 1))} | {_pct(s.down / max(s.scorable, 1))} "
-                 f"| {_pct(s.pre / s.tables)} |")
+                 f"| {_pct(s.pre / s.tables)} "
+                 f"| {_pct(s.tagged / s.node_calls) if s.node_calls else '—'} |")
     L += ["", ("「前兩輪」= 本方開叫與之後本方的三個叫品，以本方有開叫的桌為分母。"
                "「在定義檔沒寫處停叫」= 沒人欠叫、定義檔沒有下一個叫品，於是 Pass，叫牌可能就此結束："
                "多半是正常停在示弱或要打之後，也可能是定義檔沒寫完。"
                "「漏滿貫」= 沒叫滿貫而南北雙明手能做 12 墩以上；「合約打不成」= 雙明手下宕。"
-          "「經過【預】」只對有標 status 的定義檔有意義；沒標的制度一律 0（R3-1 尚未做）。"), "",
+          "「經過【預】」只數得到有標 status 的叫品；最後一欄是本方從定義檔叫出的叫品裡有標的比例，"
+          "比例低時【預】的影響會被低估（SMP、2/1 只標了三類局面，R3-1）。"), "",
           "| 制度 | 不可評的原因 | 桌數 |", "| --- | --- | ---: |"]
     for k in names:
         for why, c in stats[k].reasons.most_common(5):
@@ -184,6 +210,31 @@ def build(meta: dict[str, Any], boards: list[dict[str, Any]], out_dir: str | Pat
             L.append(f"| {p.a} | {p.b} | {'是' if pa else '否'} | {'是' if pb else '否'} "
                      f"| {len(g):,} | {24 * sum(g) / n_sc:+.3f} |")
     L.append("")
+    L += [("**依局面**：拿掉任一桌經過【預】的牌，每遇一次的方向會不會反過來（計畫 R3 停損）。"
+           f"依貢獻絕對值列前 {TOP} 個局面；反過來的標 ⚠，該局面先回制度審查。"
+           f"沒【預】的牌不足 {MIN_N} 副標「—」。"), ""]
+    for p, _v, _iv in main:
+        n_sc = max(len(p.scored), 1)
+        grp: dict[str, list[A.Row]] = defaultdict(list)
+        for r in p.scored:
+            grp[r.f.situation].append(r)
+        items = sorted(grp.items(), key=lambda kv: -abs(sum(r.d for r in kv[1])))[:TOP]
+        L += [f"### {p.a} 對 {p.b}{'（停損）' if id(p) in stop_ids else ''}", "",
+              "| 局面 | 可比的牌 | 每遇一次 | 兩桌都沒【預】 | 每遇一次（沒【預】） | 有【預】的牌的貢獻 | 提醒 |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
+        for sit, g in items:
+            allm = sum(r.d for r in g) / len(g)
+            clean = [r.d for r in g if not (r.pre_a or r.pre_b)]
+            pre_sum = sum(r.d for r in g if r.pre_a or r.pre_b)
+            if len(clean) >= MIN_N:
+                cm = sum(clean) / len(clean)
+                flag = "⚠" if cm * allm < 0 else ""
+                cms = f"{cm:+.2f}"
+            else:
+                flag, cms = "—", "—"
+            L.append(f"| {sit} | {len(g):,} | {allm:+.2f} | {len(clean):,} | {cms} "
+                     f"| {24 * pre_sum / n_sc:+.3f} | {flag} |")
+        L.append("")
 
     # ---- 6 coverage (SYS-05)
     L += ["## 覆蓋（SYS-05）", "",
@@ -216,7 +267,9 @@ def build(meta: dict[str, Any], boards: list[dict[str, Any]], out_dir: str | Pat
           "正值 = B 好。"), ""]
     for p, _v, _iv in main:
         ct = class_table(p.rows, lambda r: r.f.situation, n, rng)
-        L += [f"### {p.a} 對 {p.b}（共比了 {len(ct)} 個局面）", "", "**依貢獻排序**", ""]
+        L += [f"### {p.a} 對 {p.b}（共比了 {len(ct)} 個局面）"
+              + ("（停損：不判讀，只當找缺口的線索）" if id(p) in stop_ids else ""),
+              "", "**依貢獻排序**", ""]
         _class_rows(L, sorted(ct, key=lambda c: -abs(c["contrib"]))[:TOP], "局面")
         hurt = [c for c in ct if c["scored"] >= MIN_N]
         L += ["", f"**每遇一次差很多**（至少 {MIN_N} 副可比）", ""]
