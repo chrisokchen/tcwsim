@@ -5,6 +5,7 @@
     tcwsim audit <definition.yaml> --show SEED
     tcwsim match OUT_DIR NAME=PATH NAME=PATH ... -n N   # whole systems, format A (R3-3)
     tcwsim match OUT_DIR --report OUT.md | --show BOARD
+    tcwsim retro WORKBOOK.xlsx OUT_DIR --pair NAME1,NAME2   # post-event review, import (P0)
 """
 
 from __future__ import annotations
@@ -216,7 +217,75 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("pack", type=Path)
     p.add_argument("dest", type=Path, help="new folder (removed first if it exists)")
     p.add_argument("--stage", default="pilot", choices=["pilot", "main", "holdout"])
+    p = sub.add_parser("retro", help="post-event review: read a team-event workbook (.xlsx)")
+    p.add_argument("workbook", type=Path)
+    p.add_argument("out", type=Path, help="private output folder, e.g. ccwLog/retro/<event>")
+    p.add_argument("--pair", required=True, help="two player names, comma separated")
+    p.add_argument("--pack", action="store_true", help="also write the player pack (P1)")
+    p.add_argument("--pick", default="",
+                   help="question boards ROUND-BOARD[:reason],... (coach's choice; a board "
+                        "outside the score candidates needs a reason)")
+    p.add_argument("--extra", default="", help="boards to record only, ROUND-BOARD,...")
+    p.add_argument("--name-fixes", type=Path, default=None,
+                   help="confirmed name corrections (TSV); default OUT/../name-fixes.tsv")
+    p.add_argument("--docx", action="store_true",
+                   help="also write printable Word copies of the answer sheets (needs pandoc)")
+    p.add_argument("--sim", type=int, default=0, metavar="N",
+                   help="two-hand simulation with N samples on boards we declared (P3)")
     args = parser.parse_args(argv)
+    if args.cmd == "retro":
+        from tcwsim.retro.event import load_event
+        from tcwsim.retro.export import write_import
+
+        names = tuple(n.strip() for n in args.pair.split(","))
+        if len(names) != 2:
+            print("錯誤：--pair 要兩個名字，以逗號分開", file=sys.stderr)
+            return 1
+        from tcwsim.retro.names import read_fixes
+
+        fix_path = args.name_fixes or args.out.parent / "name-fixes.tsv"
+        fixes = read_fixes(fix_path) if fix_path.exists() else []
+        ev = load_event(args.workbook, fixes)
+        rows = write_import(ev, names, args.out)
+        for f in ev.name_fixes:
+            print(f"名單更正：{f}")
+        print(f"{ev.name}：{len(rows)} 副，檢查問題 {len(ev.problems)} 項 → {args.out}")
+        if args.pack and rows:
+            from tcwsim.retro.event import pair_boards
+            from tcwsim.retro.export import summary
+            from tcwsim.retro.pack import candidates, choose, parse_picks, write_pack
+
+            pbs = pair_boards(ev, names)
+            try:
+                picks = choose(candidates(pbs, ev.scoring), parse_picks(args.pick), pbs)
+            except ValueError as e:
+                print(f"錯誤：{e}", file=sys.stderr)
+                return 1
+            extras = [pb for want, _ in parse_picks(args.extra) for pb in pbs
+                      if (pb.line.round, pb.line.board) == want]
+            seat_of = {}
+            seats = args.out / "seats.tsv"  # round <TAB> name <TAB> seat (N/E/S/W)
+            if seats.exists():
+                from tcwsim.retro.pack import SeatError, read_seats
+
+                rounds = {pb.line.round: pb.direction for pb in pbs}
+                try:
+                    seat_of = read_seats(seats, names, rounds)
+                except SeatError as e:
+                    print(f"錯誤：{e}", file=sys.stderr)
+                    return 1
+            files = write_pack(ev, names, pbs, summary(ev, names, rows), picks, extras,
+                               args.out / "pack", seat_of, docx=args.docx)
+            saved = [f for f in files if "答卷" in f.parts]
+            for f in saved:
+                print(f"注意：題本被改過，已先存到 {f}")
+            books = sorted({f.parent.name for f in files if f.parent.name.startswith("題本-v")})
+            print(f"選手包（{'、'.join(books)}）→ {args.out / 'pack'}")
+            from tcwsim.retro.coach_book import write_coach_book
+
+            book = write_coach_book(ev, names, pbs, picks, extras, args.out, sim_n=args.sim)
+            print(f"教練解答本 → {book}")
+        return 0 if rows else 1
     if args.cmd == "replay-pack":
         from tcwsim.experiment import study
 

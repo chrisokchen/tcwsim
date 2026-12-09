@@ -1,4 +1,4 @@
-"""Parse the ``Hands`` worksheet of Taiwanese tournament scoring workbooks (.xls).
+"""Parse deal diagrams of Taiwanese tournament scoring workbooks (.xls / .xlsx).
 
 Layout (relative to the cell containing ``#`` at row r, column c; the board number
 is in column c+1):
@@ -15,7 +15,8 @@ is in column c+1):
   ``I`` = one side vulnerable (NS and EW use the same glyph).
 
 Suit symbols are Symbol-font code points: ``ª``=♠, ``©``=♥, ``¨``=♦, ``§``=♣.
-Text is cp950 stored as 8-bit strings, which xlrd decodes as latin-1.
+Text in .xls is cp950 stored as 8-bit strings, which xlrd decodes as latin-1;
+.xlsx text is already Unicode (read with openpyxl, see ``GridCell``).
 All-digit holdings (e.g. 8532) are stored as numbers.
 """
 
@@ -139,45 +140,96 @@ def _read_marks(cell: _Sheet, r: int, c: int) -> tuple[str | None, str | None]:
     return dealer, vul
 
 
+class GridCell:
+    """Cell reader over a list of rows (used for .xlsx sheets read by openpyxl)."""
+
+    def __init__(self, rows: list[list[object]]):
+        self.rows = rows
+        self.nrows = len(rows)
+        self.ncols = max((len(r) for r in rows), default=0)
+
+    def __call__(self, r: int, c: int) -> str:
+        if 0 <= r < self.nrows and 0 <= c < len(self.rows[r]):
+            v = self.rows[r][c]
+            if v is None:
+                return ""
+            if isinstance(v, float) and v == int(v):
+                return str(int(v))
+            return str(v).strip()
+        return ""
+
+
+def xlsx_rows(path: str | Path, sheet: str) -> list[list[object]] | None:
+    """All cell values of one .xlsx sheet, or None if the sheet is missing."""
+    import openpyxl
+
+    book = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
+    try:
+        if sheet not in book.sheetnames:
+            return None
+        return [list(r) for r in book[sheet].iter_rows(values_only=True)]
+    finally:
+        book.close()
+
+
+def board_anchors(cell, nrows: int, ncols: int) -> list[tuple[int, int, int]]:
+    """(row, col, board) of every ``#`` cell followed by a board number."""
+    out = []
+    for r in range(nrows):
+        for c in range(ncols):
+            if cell(r, c) == "#" and cell(r, c + 1).isdigit():
+                out.append((r, c, int(cell(r, c + 1))))
+    return out
+
+
+def read_board_at(cell, r: int, c: int, source: str) -> BoardRecord:
+    """Read the deal diagram whose ``#`` cell is at (r, c).
+
+    ``cell(r, c)`` returns the stripped text of a cell ("" when empty or outside).
+    The same layout is used by the ``Hands`` sheet and the per-team sheets.
+    """
+    problems: list[str] = []
+    hands = {
+        "N": _read_hand(cell, r, c + 2, problems, "N"),
+        "W": _read_hand(cell, r + 4, c, problems, "W"),
+        "E": _read_hand(cell, r + 4, c + 10, problems, "E"),
+        "S": _read_hand(cell, r + 8, c + 2, problems, "S"),
+    }
+    dealer, vul = _read_marks(cell, r, c)
+    rec = BoardRecord(
+        source=source,
+        board=int(cell(r, c + 1)),
+        hands=hands,
+        dd_sheet=_read_dd(cell, r, c),
+        dealer_mark=dealer,
+        vul_mark=vul,
+        problems=problems,
+    )
+    if not rec.is_empty:
+        found = validate_deal(rec.hands)
+        if found and not problems and repair_single_short_hand(rec.hands):
+            rec.repairs.append(f"補全：{found[0]}，缺牌唯一歸屬")
+        else:
+            rec.problems.extend(found)
+    return rec
+
+
 def read_workbook(path: str | Path) -> list[BoardRecord]:
-    """Read every board in the ``Hands`` sheet; return [] if there is none."""
+    """Read every board in the ``Hands`` sheet (.xls or .xlsx); [] if there is none."""
     path = Path(path)
+    if path.suffix.lower() == ".xlsx":
+        rows = xlsx_rows(path, "Hands")
+        if rows is None:
+            return []
+        grid = GridCell(rows)
+        return [read_board_at(grid, r, c, path.name)
+                for r, c, _ in board_anchors(grid, grid.nrows, grid.ncols)]
     book = xlrd.open_workbook(str(path), on_demand=True)
     if "Hands" not in book.sheet_names():
         return []
     cell = _Sheet(book.sheet_by_name("Hands"))
-    records: list[BoardRecord] = []
-    for r in range(cell.s.nrows):
-        for c in range(cell.s.ncols):
-            if cell(r, c) != "#":
-                continue
-            num = cell(r, c + 1)
-            if not num.isdigit():
-                continue
-            problems: list[str] = []
-            hands = {
-                "N": _read_hand(cell, r, c + 2, problems, "N"),
-                "W": _read_hand(cell, r + 4, c, problems, "W"),
-                "E": _read_hand(cell, r + 4, c + 10, problems, "E"),
-                "S": _read_hand(cell, r + 8, c + 2, problems, "S"),
-            }
-            dealer, vul = _read_marks(cell, r, c)
-            rec = BoardRecord(
-                source=path.name,
-                board=int(num),
-                hands=hands,
-                dd_sheet=_read_dd(cell, r, c),
-                dealer_mark=dealer,
-                vul_mark=vul,
-                problems=problems,
-            )
-            if not rec.is_empty:
-                found = validate_deal(rec.hands)
-                if found and not problems and repair_single_short_hand(rec.hands):
-                    rec.repairs.append(f"補全：{found[0]}，缺牌唯一歸屬")
-                else:
-                    rec.problems.extend(found)
-            records.append(rec)
+    records = [read_board_at(cell, r, c, path.name)
+               for r, c, _ in board_anchors(cell, cell.s.nrows, cell.s.ncols)]
     book.release_resources()
     return records
 
